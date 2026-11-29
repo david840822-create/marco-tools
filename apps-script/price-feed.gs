@@ -6,7 +6,8 @@
  *   ?action=status[&seen=批次,批次&stop=批次] → {ok, today, now, log:{批次編號:{at, file, warn}}}
  *       （各批次哪時用哪天的價格檔更新過；不用密碼。seen/stop＝小幫手看到的今天批次／已停止批次，給定時寄信提醒用）
  *   ?action=log&batch=批次編號&file=價格檔日期&warn=異常數 → {ok}（更新批次價格成功後記一筆）
- *   ?action=picking&days=3 → {ok, files:[檔名], rows:[[訂單商品ID, 客戶, 品名, 原數量, 單位, 秤重公斤, 轉化公斤數, 是否轉化, 回填數量]]}
+ *   ?action=picking&days=3 → {ok, files:[檔名], rows:[[訂單商品ID, 客戶, 品名, 原數量, 單位, 秤重公斤, 轉化公斤數, 是否轉化, 回填數量]],
+ *                           box:[[訂單商品ID, 客戶, 品名, 數量, 單位, 秤重公斤, 需要採購]]（在「裝箱」分頁但沒進匯入頁的品項）}
  *       （最近幾天理貨表格「匯入馬可系統」分頁，給會計早上核對用）
  *   ?action=list → {ok, today:'yyyy-MM-dd'（作業日：凌晨 0～6 點算前一天）, files:[{id, name, date:'yyyy-MM-dd'}]}（最新在前，最多 15 個）
  *   ?id=檔案ID   → {ok, name, date, header:[A..L 標題], rows:[[A..L], ...]}（只接受報價資料夾裡的價格檔）
@@ -104,7 +105,7 @@ function pickingRows_(days) {
     (lj.files || []).forEach(function (f) { if (!/\{/.test(f.name)) files.push(f); });
     pageToken = lj.nextPageToken || '';
   } while (pageToken && files.length < 200);
-  var rows = [], used = [];
+  var rows = [], box = [], used = [];
   files.forEach(function (f) {
     var url = 'https://docs.google.com/spreadsheets/d/' + f.id + '/gviz/tq?tqx=out:csv&headers=1&sheet=' + encodeURIComponent(PICKING_SHEET);
     var res = UrlFetchApp.fetch(url, auth);
@@ -112,14 +113,29 @@ function pickingRows_(days) {
     var csv = Utilities.parseCsv(res.getContentText());
     if (!csv.length || String(csv[0][0]).indexOf('訂單商品ID') < 0) return; // 不是理貨表格（沒有這個分頁）
     used.push(f.name);
+    var inImp = {};
     for (var i = 1; i < csv.length; i++) {
       var r = csv[i];
       if (!/^\d+$/.test(String(r[0]).trim())) continue;
+      inImp[String(r[0]).trim()] = 1;
       rows.push([String(r[0]).trim(), r[2], r[6], r[7], r[8], r[9], r[10], r[11], r[13]]);
     }
+    /* 「匯入馬可系統」只列已裝箱打勾的品項；沒裝箱的（多半是需採購品）另外從「裝箱」分頁讀，
+     * 出貨前比對才分得出「在理貨表格上但沒進匯入頁」和「真的不在理貨表格」（2026-11-30）。
+     * box 每列：[訂單商品ID, 客戶, 品名, 數量, 單位, 秤重公斤, 需要採購(TRUE/FALSE)] */
+    var br = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + f.id + '/gviz/tq?tqx=out:csv&headers=1&sheet=' + encodeURIComponent(BOX_SHEET), auth);
+    if (br.getResponseCode() !== 200) return;
+    var bc = Utilities.parseCsv(br.getContentText());
+    if (!bc.length || String(bc[0][0]).indexOf('訂單商品ID') < 0) return;
+    for (var j = 1; j < bc.length; j++) {
+      var b = bc[j], id = String(b[0]).trim();
+      if (!/^\d+$/.test(id) || inImp[id]) continue;
+      box.push([id, b[2], b[6], b[7], b[8], b[9], b[12]]);
+    }
   });
-  return { ok: true, files: used, rows: rows };
+  return { ok: true, files: used, rows: rows, box: box };
 }
+var BOX_SHEET = '裝箱';
 
 /* ===== 今天有哪些批次（小幫手讀出貨批次列表時順便回報，給定時寄信提醒用） =====
  * 存在指令碼屬性 PRICE_SEEN_BATCHES：{ 批次編號: {day:'作業日 yyyy-MM-dd', stop:true?} }
