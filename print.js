@@ -544,6 +544,9 @@
    *   - 理貨表格回填空白 → 還沒回填
    *   - 整張訂單一項都不在理貨表格，而且裡面有「平常會在理貨表格上」的商品 → 可能是表格產生後才加進批次
    *     （單一品項不在表上不報：豆腐、肉品、冷凍品等本來就不在理貨表格，會一直誤報）
+   *     「匯入馬可系統」只列已裝箱打勾的品項；需採購／沒裝箱的在「裝箱」分頁（網路程式 box），
+   *     在裝箱分頁就算有在理貨表格（2026-11-30：好好丸、鶴家整張都是需採購品被誤報）
+   *   - 在裝箱分頁、有秤重但沒進匯入頁 → 回填不會套用；實秤換算後跟後台不一樣才報，要手動改
    *   - 車次分配頁「未分配」的單沒有配送路線、名稱也沒有「自取」→ 車號沒輸入（會被當成沒車次排最後） */
   var check = { key: '', res: null };
   function pickedKey() { return [].map.call(panel.querySelectorAll('.mk-b:checked'), function (c) { return c.value; }).join(',') + '|' + (panel.querySelector('#mk-autoalloc').checked ? 1 : 0); }
@@ -555,6 +558,19 @@
   }
   [].forEach.call(panel.querySelectorAll('.mk-b, #mk-autoalloc'), function (c) { c.addEventListener('change', resetCheck); });
   function fmtN(n) { return isFinite(n) ? String(Math.round(n * 1000) / 1000) : '?'; }
+  /* 實秤公斤 → 後台單位的數量（「粒|秤重台斤計價」這類照「|」後面的計價單位）；換不了回 null */
+  function unitWord(unit) {
+    var s = String(unit || ''), m = /秤重(台斤|公斤|斤|兩)/.exec(s);
+    return m ? m[1] : s.split('|')[0].trim();
+  }
+  function kgToUnit(kg, unit) {
+    var u = unitWord(unit);
+    if (/^(台斤|斤)$/.test(u)) return kg / 0.6;
+    if (/^(公斤|K|KG|kg)$/.test(u)) return kg;
+    if (u === '兩') return kg / 0.0375;
+    if (/^(公克|克|g)$/.test(u)) return kg * 1000;
+    return null;
+  }
   async function priceTools() {
     var src = await (await fetch(BASE + 'price.js?t=' + Date.now())).text();
     var T = null;
@@ -570,9 +586,10 @@
     try {
       var r = await (await fetch(PRICE_API + '?key=' + encodeURIComponent(key) + '&action=picking&days=3', { redirect: 'follow' })).json();
       if (!r.ok) return { error: r.badKey ? '價格密碼不對，讀不到理貨表格，這次只檢查車號' : '讀不到理貨表格（' + (r.error || '原因不明') + '），這次只檢查車號' };
-      var P = {}, known = {};
+      var P = {}, known = {}, B = {};
       r.rows.forEach(function (x) { P[String(x[0]).trim()] = x; known[String(x[2] || '').trim()] = 1; });
-      return { P: P, known: known, files: r.files || [] };
+      (r.box || []).forEach(function (x) { B[String(x[0]).trim()] = x; }); // 在「裝箱」分頁、沒進匯入頁的（多半是需採購品）
+      return { P: P, known: known, B: B, hasBox: !!r.box, files: r.files || [] };
     } catch (e) { return { error: '讀不到理貨表格（' + e.message + '），這次只檢查車號' }; }
   }
   async function checkBatch(b, T, pk, autoAlloc) {
@@ -590,18 +607,27 @@
     var live = null;
     try { live = {}; (await readBatch(b, true)).orders.forEach(function (o) { live[o.orderNo] = 1; }); } catch (e) { live = null; } // 已取消的單不比
     var o = T.readOrders(T.openBook(await T.unzip(await T.exportBatch(b))));
-    var inT = 0, diff = [], blank = [], byO = {};
+    var inT = 0, diff = [], blank = [], byO = {}, wNoImp = [];
     o.rows.forEach(function (r) {
       var id = String(r.B == null ? '' : r.B).trim(), no = String(r.F == null ? '' : r.F).trim();
       if (!id || (live && no && !live[no])) return;
-      var g = byO[no] || (byO[no] = { c: r.D, no: no, t: 0, known: 0 });
-      var p = pk.P[id];
+      var g = byO[no] || (byO[no] = { c: r.D, no: no, t: 0, known: 0, box: 0 });
+      var p = pk.P[id], bx = pk.B && pk.B[id];
       if (p) {
         g.t++; inT++;
         var bk = String(p[8] == null ? '' : p[8]).trim(), L = Number(r.L);
         var u = String(r.I || '').split('|')[0];
         if (bk === '') blank.push(r.D + ' ' + r.H);
         else if (Math.abs(Number(bk) - L) > 0.001) diff.push(r.D + ' ' + r.H + '：後台 ' + fmtN(L) + '，理貨表格 ' + fmtN(Number(bk)) + ' ' + u);
+      } else if (bx) {
+        /* 在理貨表格上，但沒裝箱打勾 → 不在「匯入馬可系統」，回填不會套用。有秤重的要跟後台比 */
+        g.box++;
+        var kg = String(bx[5] == null ? '' : bx[5]).trim();
+        if (kg !== '' && isFinite(Number(kg))) {
+          var want = kgToUnit(Number(kg), String(r.I || '')), L2 = Number(r.L);
+          if (want == null || Math.abs(want - L2) > Math.max(0.01, L2 * 0.01))
+            wNoImp.push(r.D + ' ' + r.H + '：實秤 ' + fmtN(Number(kg)) + ' 公斤' + (want == null ? '' : '（約 ' + fmtN(Math.round(want * 100) / 100) + ' ' + unitWord(r.I) + '）') + '，後台 ' + fmtN(L2) + ' ' + String(r.I || '').split('|')[0]);
+        }
       } else if (pk.known[String(r.H || '').trim()]) g.known++;
     });
     stat = { orders: Object.keys(byO).length, items: inT };
@@ -609,8 +635,10 @@
     else {
       if (diff.length) issues.push({ lv: 2, t: (diff.length >= 5 && diff.length >= inT * 0.5 ? '這批看起來還沒匯入理貨結果！' : '') + diff.length + ' 項後台數量跟理貨表格不一樣（沒匯入，或匯入後有人改過）', list: diff });
       if (blank.length) issues.push({ lv: 1, t: blank.length + ' 項理貨表格還沒回填數量', list: blank });
-      var lost = Object.keys(byO).filter(function (k) { return byO[k].t === 0 && byO[k].known > 0; });
-      if (lost.length) issues.push({ lv: 2, t: lost.length + ' 張訂單整張不在理貨表格（可能是理貨表格產生後才加進批次，沒有理貨）', list: lost.map(function (k) { return byO[k].c + ' ' + k; }) });
+      if (wNoImp.length) issues.push({ lv: 2, t: wNoImp.length + ' 項有秤重、但裝箱沒打勾（不在「匯入馬可系統」，回填不會套用），後台數量跟實秤不一樣，請手動改', list: wNoImp });
+      /* 整張單的品項都不在理貨表格（匯入頁和裝箱頁都沒有）才報；只有需採購／沒裝箱品項的單是正常的（2026-11-30 修正誤報） */
+      var lost = Object.keys(byO).filter(function (k) { return byO[k].t === 0 && byO[k].box === 0 && byO[k].known > 0; });
+      if (lost.length) issues.push({ lv: 2, t: lost.length + ' 張訂單整張不在理貨表格' + (pk.hasBox ? '（匯入頁和裝箱頁都找不到，可能是理貨表格產生後才加進批次，沒有理貨）' : '「匯入馬可系統」頁（可能是需採購／還沒裝箱的品項，或理貨表格產生後才加進批次）'), list: lost.map(function (k) { return byO[k].c + ' ' + k; }) });
     }
     return { b: b, issues: issues, stat: stat };
   }
