@@ -84,6 +84,32 @@
   var COL_W = ['4%', '27%', '18%', '8%', '11%', '32%'];
   var CAR_NUM = true; /* 車號方塊改顯示：A→1車、B→2車、C→3車… */
 
+  /* ---------- 自取：出貨單跟理貨儀表板連動（2026-11-30 使用者要求） ----------
+   * 固定配送（有車號）的客戶改自取時，理貨儀表板、貼紙、採購單都顯示「自取」，出貨單也要一樣，
+   * 不然出貨單還排在原本那台車，貨就被送出去了。
+   *   - 哪些訂單是自取：問「理貨作業」App（?api=pickup）。跟儀表板同一份清單，含組長在裝箱頁手動加／取消的。
+   *     理貨 App 回的是訂單商品 ID，這裡用批次匯出檔把商品 ID 對回訂單編號（不用名字對）。
+   *     理貨 App 的網址每台電腦自己存（跟「自動匯入理貨結果」同一個 mk-tally-url），不寫進這個公開的 repo。
+   *   - 問不到（這台沒設定網址、理貨 App 還是舊版、網路問題）→ 只照訂單備註判斷，面板和出貨單上方都會提醒。
+   *   - 自取、有配送路線、還沒分配車次的單 → 分到自取專用的車次 PICKUP_LETTER，不會分到原本那台車。
+   *     已經分配好的單不動（跟原本一樣只處理未分配的），只提醒。沒有配送路線的自取單後台不能勾選，照舊不分配。
+   *   - 出貨單：車號方塊印「自取」（小字附原本的車號），自己排一疊，放在所有車的後面。
+   * 備註怎麼寫算自取，跟理貨 App 的 pickupFromText 是同一套（改規則兩邊一起改）。 */
+  var PICKUP_LETTER = 'G';
+  var TALLY_URL_KEY = 'mk-tally-url';
+  var PK_RE = /自取/;
+  var PK_NOT_RE = /(不|非|勿|別|免|無須|不用|不要|取消|改回)\s*自取|自取\s*(取消|改配送|改送|作廢)/;
+  var PK_MARKET_RE = /([\u4e00-\u9fff]{0,2})市場\s*自取/;
+  var PK_STOP_RE = /[到在去於至請會要我明今後天早晚上下午中直接改成為一樣還是送放拿]/;
+  function pickupFromText(note) {
+    var s = String(note == null ? '' : note).trim();
+    if (!s || !PK_RE.test(s) || PK_NOT_RE.test(s)) return null;
+    var m = s.match(PK_MARKET_RE);
+    if (!m) return { tag: '自取' };
+    return { tag: (PK_STOP_RE.test(m[1]) ? '' : m[1]) + '市場自取' };
+  }
+  function pickKey() { return { letter: '|', num: 0, label: '自取' }; } /* 排在 A～Z 車後面、「未分車」前面 */
+
   var MK_CSS = ''
     /* 整張單：字型、表格線 */
     + '.product-section{font-family:"Noto Sans TC","Microsoft JhengHei",sans-serif!important;color:#000}'
@@ -111,6 +137,9 @@
     + '.mk-head{text-align:left;font-weight:400;color:#000}'
     + '.mk-d1{display:grid;grid-template-columns:auto 1fr auto;align-items:stretch;border:1.5px solid #000;border-radius:3px;overflow:hidden}'
     + '.mk-car{background:#000;color:#fff;font-size:26px;font-weight:700;padding:0 12px;display:flex;align-items:center;justify-content:center;min-width:70px;white-space:nowrap;-webkit-print-color-adjust:exact;print-color-adjust:exact}'
+    + '.mk-car.mk-pick{flex-direction:column;line-height:1.1;padding:2px 12px}'
+    + '.mk-car.mk-pick-long{font-size:16px;max-width:150px;white-space:normal;text-align:center}'
+    + '.mk-pick-o{font-size:10px;font-weight:400;margin-top:2px;white-space:nowrap}'
     + '.mk-cust{padding:2px 10px;display:flex;flex-direction:column;justify-content:center;min-width:0}'
     + '.mk-big{font-size:21px;font-weight:700;line-height:1.2;overflow-wrap:anywhere}'
     + '.mk-date{padding:2px 12px;border-left:1.5px solid #000;display:flex;flex-direction:column;align-items:center;justify-content:center;white-space:nowrap}'
@@ -135,7 +164,17 @@
   }
 
   /* 重排抬頭（司機區）。讀不到必要欄位就保留後台原本的樣子，不冒險。 */
-  function headerV2(sec) {
+  /* 出貨明細上的訂單備註（判斷自取用；讀不到回空字串） */
+  function secOrderNote(sec) {
+    var v = '';
+    [].forEach.call(sec.querySelectorAll('thead tr.supplier-header > th .info-item'), function (it) {
+      var l = it.querySelector('.info-label'), x = it.querySelector('.info-value');
+      if (l && l.textContent.replace(/\s+/g, '') === '訂單備註') v = x ? x.textContent.replace(/\s+/g, ' ').trim() : '';
+    });
+    return v && v !== '-' ? v : '';
+  }
+  /* pickup＝這張單是自取（{tag, route}）：車號方塊改印牌子的字 */
+  function headerV2(sec, pickup) {
     var th = sec.querySelector('thead tr.supplier-header > th');
     if (!th) return null;
     var info = {};
@@ -155,7 +194,9 @@
     function hot(k, v) { return val(v) ? '<div class="mk-hot"><span class="mk-tag">' + k + '</span><span class="mk-tx">' + esc(v) + '</span></div>' : ''; }
     th.innerHTML = '<div class="mk-head">'
       + '<div class="mk-d1">'
-      + '<div class="mk-car">' + esc(car || '-') + '</div>'
+      + (pickup
+        ? '<div class="mk-car mk-pick' + (pickup.tag.length > 3 ? ' mk-pick-long' : '') + '">' + esc(pickup.tag) + (pickup.route ? '<span class="mk-pick-o">原' + esc(pickup.route) + '</span>' : '') + '</div>'
+        : '<div class="mk-car">' + esc(car || '-') + '</div>')
       + '<div class="mk-cust"><span class="mk-lbl">客戶名稱</span><div class="mk-big">' + esc(info['客戶名稱']) + '</div></div>'
       + '<div class="mk-date"><span class="mk-lbl">配送日期</span><span class="mk-dv">' + esc(date) + '</span></div>'
       + '</div>'
@@ -174,11 +215,11 @@
     return !!n && NO_PRICE.some(function (x) { return x && n.indexOf(nameKey(x)) >= 0; });
   }
   /* 改出貨單版面：司機區、欄位、數字、備註欄、頁尾；預算制客戶拿掉價格 */
-  function customize(sec, noPrice) {
+  function customize(sec, noPrice, pickup) {
     var doc = sec.ownerDocument;
     var table = sec.querySelector('table.product-table') || sec.querySelector('table');
     if (!table) return;
-    var co = headerV2(sec);
+    var co = headerV2(sec, pickup);
     var cg = table.querySelector('colgroup');
     if (cg) {
       var col = doc.createElement('col'); col.className = 'mk-col-note'; cg.appendChild(col);
@@ -489,18 +530,19 @@
   async function processBatch(b, opts, prog) {
     prog(b, '讀取訂單…');
     var r = await readBatch(b, opts.skipCancel);
-    var res = { b: b, warns: r.warns, allocLog: null, secs: [], css: null, chain: null };
+    var res = { b: b, warns: r.warns, allocLog: null, secs: [], css: null, chain: null, pickNames: [], pickWarn: [] };
+    var pick = (opts.pick && opts.pick[b.id]) || null; /* 出貨前比對時問好的自取清單 */
     if (opts.autoAlloc && r.alloc && r.alloc.done < r.alloc.total) {
       prog(b, '分配車次中（' + r.alloc.done + '/' + r.alloc.total + ' 已分配）…');
-      var a = await allocRun(b);
+      var pickIds = {};
+      if (pick) r.orders.forEach(function (o) { if (pick.byNo[o.orderNo]) pickIds[o.id] = 1; });
+      var a = await allocRun(b, { ids: pickIds, byNote: !(pick && pick.ok) });
       res.allocLog = a.log;
       res.allocMissed = a.missed;
       if (a.changed) { prog(b, '重新讀取車次…'); r = await readBatch(b, opts.skipCancel); }
     }
     var orders = r.orders;
     if (!orders.length) { res.warns.push('批次 ' + b.no + ' 沒有可列印的訂單'); return res; }
-    var noCar = orders.filter(function (o) { return carKey(o.car).letter === '~'; });
-    if (noCar.length) res.warns.push('批次 ' + b.no + ' 有 ' + noCar.length + ' 張沒有車次（排在最後）：' + noCar.map(function (o) { return o.name; }).join('、'));
 
     prog(b, '載入出貨明細（' + orders.length + ' 張）…');
     var ids = orders.map(function (o) { return o.id; });
@@ -528,10 +570,27 @@
       if (!o) return;
       if (o.name && sec.innerText.indexOf(o.name) < 0) res.warns.push('對應可能有誤：' + o.name + '（' + o.orderNo + '）');
       o.noPrice = isNoPrice(o.name);
+      /* 自取：先看理貨儀表板的清單；問不到才照訂單備註。已經在自取車次裡的也算。 */
+      var k = carKey(o.car), note = secOrderNote(sec), noteTag = pickupFromText(note);
+      var pu = pick && pick.byNo[o.orderNo] ? pick.byNo[o.orderNo] : null;
+      if (!pu && k.letter === PICKUP_LETTER) {
+        pu = { tag: '自取', route: '', src: 'car' };
+        if (pick && pick.ok) res.pickWarn.push(o.name + '：在自取車次（' + PICKUP_LETTER + '），但理貨儀表板沒有列為自取，請確認（出貨單照自取印）');
+      }
+      if (!pu && noteTag && !(pick && pick.ok)) pu = { tag: noteTag.tag, route: '', src: 'note' };
+      if (pu) {
+        o.pickup = pu;
+        res.pickNames.push(o.name + (pu.route ? '（原' + pu.route + '）' : ''));
+        if (k.letter !== PICKUP_LETTER && k.letter !== '~') res.pickWarn.push(o.name + '：自取，但後台車次是 ' + k.label + '（出貨單照自取印、排在自取那一疊；後台車次請改到 ' + PICKUP_LETTER + '）');
+      } else if (noteTag && pick && pick.ok && !pick.offNo[o.orderNo]) {
+        res.pickWarn.push(o.name + '：訂單備註寫「' + note + '」，但理貨儀表板沒有列為自取（備註可能是後來才加的），請確認');
+      }
       var c = sec.cloneNode(true);
-      try { customize(c, o.noPrice); } catch (e) { res.warns.push('版面調整失敗（' + o.name + '）：' + e.message); c = sec; }
-      res.secs.push({ html: c.outerHTML, o: o, k: carKey(o.car) });
+      try { customize(c, o.noPrice, o.pickup || null); } catch (e) { res.warns.push('版面調整失敗（' + o.name + '）：' + e.message); c = sec; }
+      res.secs.push({ html: c.outerHTML, o: o, k: o.pickup ? pickKey() : k });
     });
+    var noCar = orders.filter(function (o) { return carKey(o.car).letter === '~' && !o.pickup; });
+    if (noCar.length) res.warns.push('批次 ' + b.no + ' 有 ' + noCar.length + ' 張沒有車次（排在最後）：' + noCar.map(function (o) { return o.name; }).join('、'));
     pp.frame.remove();
     return res;
   }
@@ -592,21 +651,102 @@
       return { P: P, known: known, B: B, hasBox: !!r.box, files: r.files || [] };
     } catch (e) { return { error: '讀不到理貨表格（' + e.message + '），這次只檢查車號' }; }
   }
-  async function checkBatch(b, T, pk, autoAlloc) {
-    var issues = [], stat = {};
-    // 1. 車號：車次分配頁「以訂單顯示」的未分配列表
+  /* 理貨 App 的網址（這台電腦存的）；沒有或格式不對回 '' */
+  function tallyUrl() {
+    var u = ''; try { u = localStorage.getItem(TALLY_URL_KEY) || ''; } catch (e) {}
+    return /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u) ? u : '';
+  }
+  /* 問理貨 App：這幾個批次哪些訂單是自取。回 { by: {批次編號: 那一批的結果}, error, noUrl } */
+  async function readTallyPickups(picked) {
+    var url = tallyUrl();
+    if (!url) return { by: {}, noUrl: true, error: '這台電腦還沒設定「理貨作業」的網址，問不到理貨儀表板的自取清單' };
+    var q = picked.map(function (p) {
+      var b = batches.filter(function (x) { return x.id === p.id; })[0] || {};
+      return p.no + '~' + String(b.date || '').replace(/\D/g, '') + String(b.time || '').replace(/\D/g, '');
+    }).join(',');
+    try {
+      var r = await fetch(url + '?api=pickup&batches=' + encodeURIComponent(q), { cache: 'no-store' });
+      var text = await r.text(), j = null;
+      try { j = JSON.parse(text); } catch (e) { j = null; }
+      if (!j) return { by: {}, error: '理貨作業 App 還是舊版（沒有自取清單的功能），問不到自取清單' };
+      if (!j.ok) return { by: {}, error: '理貨作業 App 回報錯誤：' + (j.error || '原因不明') };
+      var by = {};
+      (j.batches || []).forEach(function (x) { by[x.no] = x; });
+      return { by: by, error: '' };
+    } catch (e) { return { by: {}, error: '問不到理貨儀表板的自取清單：連不上理貨作業 App，或它還是舊版（' + e.message + '）' }; }
+  }
+  /* 把理貨 App 回的自取清單（訂單商品 ID）對到這一批後台的訂單（訂單編號）。
+   * rows＝批次匯出檔的訂單資料（B 訂單商品ID、F 訂單編號）；live＝這批沒取消的訂單 {訂單編號: 訂單}。 */
+  function resolvePickup(tp, rows, live) {
+    var pick = { ok: false, overrides: false, byNo: {}, offNo: {}, asks: [], lost: [], why: '' };
+    if (!tp) { pick.why = '理貨 App 沒有回這一批'; return pick; }
+    if (!tp.found) { pick.why = tp.error || '找不到這一批的理貨表格'; return pick; }
+    if (!rows) { pick.why = '這批的訂單匯出失敗，對不到訂單'; return pick; }
+    var noOf = {};
+    rows.forEach(function (r) {
+      var id = String(r.B == null ? '' : r.B).trim(), no = String(r.F == null ? '' : r.F).trim();
+      if (id && no) noOf[id] = no;
+    });
+    function nosOf(e) {
+      var seen = {};
+      (e.itemIds || []).forEach(function (id) { var no = noOf[String(id).trim()]; if (no) seen[no] = 1; });
+      return Object.keys(seen);
+    }
+    pick.ok = true; pick.overrides = tp.overrides !== false; pick.sheet = tp.sheet || '';
+    (tp.pickups || []).forEach(function (e) {
+      var nos = nosOf(e);
+      if (nos.length === 1 && (!live || live[nos[0]])) pick.byNo[nos[0]] = { tag: e.tag || '自取', route: e.route || '', src: e.src || '', manual: !!e.manual, seq: e.seq, customer: e.customer || '' };
+      else pick.lost.push(e);
+    });
+    (tp.asks || []).forEach(function (e) { var nos = nosOf(e); pick.asks.push({ e: e, no: nos.length === 1 ? nos[0] : '' }); });
+    (tp.off || []).forEach(function (e) { nosOf(e).forEach(function (no) { pick.offNo[no] = 1; }); });
+    return pick;
+  }
+  async function checkBatch(b, T, pk, autoAlloc, tp) {
+    var issues = [], notes = [], stat = {};
+    // 1. 車次分配頁「以訂單顯示」的未分配列表
     var vf = await loadFrame(ORIGIN + '/delivery-batch/edit/' + b.id + '?pageType=vehicle', function (d) { return readVehicles(d) ? 1 : 0; }, 40000);
     var un;
     try { un = await showOrders(vf.frame.contentDocument); } finally { vf.frame.remove(); }
-    var noRoute = un.filter(function (r) { return r.n < 1 && !/自取/.test(r.name); });
+    // 2. 這一批的訂單（已取消的不算）和匯出檔：自取要用商品 ID 對訂單，理貨表格比對也用同一份
+    var live = null, liveList = [];
+    try { liveList = (await readBatch(b, true)).orders; live = {}; liveList.forEach(function (x) { live[x.orderNo] = x; }); } catch (e) { live = null; liveList = []; }
+    var o = null, exportErr = '';
+    try { o = T.readOrders(T.openBook(await T.unzip(await T.exportBatch(b)))); } catch (e) { o = null; exportErr = e.message; }
+    // 3. 自取
+    var pick = resolvePickup(tp && tp.by ? tp.by[b.no] : null, o && o.rows, live);
+    var idPick = {};
+    liveList.forEach(function (x) { if (pick.byNo[x.orderNo]) idPick[x.id] = pick.byNo[x.orderNo]; });
+    var nameOf = function (no, fallback) { return (live && live[no] && live[no].name) || fallback || no; };
+    var pkNos = Object.keys(pick.byNo);
+    if (pkNos.length) {
+      var toAlloc = un.filter(function (r) { return r.id && idPick[r.id] && r.n >= 1 && !r.cb.disabled; }).length;
+      notes.push({ t: '自取 ' + pkNos.length + ' 張：出貨單車號印「自取」、排在最後一疊' + (toAlloc ? '；其中 ' + toAlloc + ' 張還沒分配車次，' + (autoAlloc ? '會分到自取車次 ' + PICKUP_LETTER : '「先自動分配」沒有勾，不會分配') : ''),
+        list: pkNos.map(function (no) { var p = pick.byNo[no]; return nameOf(no, p.customer) + (p.route ? '（原' + p.route + '）' : '') + (p.manual ? '〔組長手動〕' : ''); }) });
+      var wrong = pkNos.filter(function (no) { var x = live && live[no], L = x ? carKey(x.car).letter : '~'; return L !== '~' && L !== PICKUP_LETTER; });
+      if (wrong.length) issues.push({ lv: 2, t: wrong.length + ' 張是自取，但已經分在別的車次。出貨單會照自取印、排在自取那一疊；後台車次請手動改到 ' + PICKUP_LETTER + '（或到理貨儀表板確認是不是真的自取）',
+        list: wrong.map(function (no) { return nameOf(no) + ' ' + carKey(live[no].car).label; }) });
+    }
+    if (pick.asks.length) issues.push({ lv: 2, t: pick.asks.length + ' 張的商品備註提到自取，理貨儀表板還沒確認是不是自取。請組長在裝箱頁「自取清單」按「是自取／不是」，再重新勾選批次比對',
+      list: pick.asks.map(function (a) { return nameOf(a.no, a.e.customer) + (a.e.note ? '：' + a.e.note : ''); }) });
+    if (pick.lost.length) issues.push({ lv: 1, t: pick.lost.length + ' 張理貨儀表板的自取單對不到這批的訂單（可能已取消，或不在這個批次）',
+      list: pick.lost.map(function (e) { return (e.customer || '序號 ' + e.seq) + (e.route ? '（' + e.route + '）' : ''); }) });
+    if (pick.ok) {
+      var strayG = liveList.filter(function (x) { return carKey(x.car).letter === PICKUP_LETTER && !pick.byNo[x.orderNo]; });
+      if (strayG.length) issues.push({ lv: 2, t: strayG.length + ' 張在自取車次（' + PICKUP_LETTER + '），但理貨儀表板沒有列為自取（可能被取消了），請確認', list: strayG.map(function (x) { return x.name; }) });
+      if (!pick.overrides) issues.push({ lv: 1, t: '讀不到組長手動加／取消的自取（理貨 App 連不上暫存區），這批只照備註判斷' });
+    } else if (!(tp && tp.error)) {
+      issues.push({ lv: 1, t: '問不到這批的自取清單（' + pick.why + '），這批只照訂單備註判斷自取' });
+    }
+    // 4. 車號
+    var noRoute = un.filter(function (r) { return r.n < 1 && !/自取/.test(r.name) && !(r.id && idPick[r.id]) && !(!pick.ok && pickupFromText(r.note)); });
     if (noRoute.length) issues.push({ lv: 2, t: noRoute.length + ' 張沒有配送路線（車號沒輸入），會被當成沒車次排在最後', list: noRoute.map(function (r) { return r.name; }) });
     var unRouted = un.filter(function (r) { return r.n >= 1 && !r.cb.disabled; });
     if (unRouted.length && !autoAlloc) issues.push({ lv: 1, t: unRouted.length + ' 張還沒分配車次（「先自動分配」沒有勾）', list: unRouted.map(function (r) { return r.route + ' ' + r.name; }) });
-    // 2. 理貨表格
-    if (!pk.P) return { b: b, issues: issues, stat: stat };
-    var live = null;
-    try { live = {}; (await readBatch(b, true)).orders.forEach(function (o) { live[o.orderNo] = 1; }); } catch (e) { live = null; } // 已取消的單不比
-    var o = T.readOrders(T.openBook(await T.unzip(await T.exportBatch(b))));
+    // 5. 理貨表格
+    if (!pk.P) return { b: b, issues: issues, notes: notes, stat: stat, pick: pick };
+    if (!o) throw new Error('這批的訂單匯出失敗（' + exportErr + '）');
+    if (live) { var liveNo = {}; liveList.forEach(function (x) { liveNo[x.orderNo] = 1; }); live = liveNo; } // 下面只用來判斷「沒取消」
     var inT = 0, diff = [], blank = [], byO = {}, wNoImp = [];
     o.rows.forEach(function (r) {
       var id = String(r.B == null ? '' : r.B).trim(), no = String(r.F == null ? '' : r.F).trim();
@@ -640,31 +780,37 @@
       var lost = Object.keys(byO).filter(function (k) { return byO[k].t === 0 && byO[k].box === 0 && byO[k].known > 0; });
       if (lost.length) issues.push({ lv: 2, t: lost.length + ' 張訂單整張不在理貨表格' + (pk.hasBox ? '（匯入頁和裝箱頁都找不到，可能是理貨表格產生後才加進批次，沒有理貨）' : '「匯入馬可系統」頁（可能是需採購／還沒裝箱的品項，或理貨表格產生後才加進批次）'), list: lost.map(function (k) { return byO[k].c + ' ' + k; }) });
     }
-    return { b: b, issues: issues, stat: stat };
+    return { b: b, issues: issues, notes: notes, stat: stat, pick: pick };
   }
   async function runCheck(picked, autoAlloc) {
-    status('出貨前比對：讀理貨表格、各批次資料…');
-    var pkP = readPickingRows(), T = await priceTools(), pk = await pkP, out = [], i = 0;
+    status('出貨前比對：讀理貨表格、自取清單、各批次資料…');
+    var pkP = readPickingRows(), tpP = readTallyPickups(picked), T = await priceTools(), pk = await pkP, tp = await tpP, out = [], i = 0;
     async function worker() {
       while (i < picked.length) {
         var b = picked[i++];
-        try { out.push(await checkBatch(b, T, pk, autoAlloc)); }
-        catch (e) { out.push({ b: b, issues: [{ lv: 2, t: '比對失敗：' + e.message }], stat: {} }); }
+        try { out.push(await checkBatch(b, T, pk, autoAlloc, tp)); }
+        catch (e) { out.push({ b: b, issues: [{ lv: 2, t: '比對失敗：' + e.message }], notes: [], stat: {}, pick: null }); }
         status('出貨前比對：' + out.length + '/' + picked.length + ' 批完成…');
       }
     }
     await Promise.all([worker(), worker()]);
     out.sort(function (x, y) { return x.b.no < y.b.no ? -1 : 1; });
-    return { batches: out, pkError: pk.error || '' };
+    return { batches: out, pkError: pk.error || '', tallyError: tp.error || '', tallyNoUrl: !!tp.noUrl };
   }
   function renderCheck(res) {
     var bad = res.batches.some(function (r) { return r.issues.some(function (x) { return x.lv > 1; }); });
-    var warn = !!res.pkError || res.batches.some(function (r) { return r.issues.length; });
+    var warn = !!res.pkError || !!res.tallyError || res.batches.some(function (r) { return r.issues.length; });
     var h = '<div style="margin-top:8px;border:2px solid ' + (bad ? '#c62828' : warn ? '#ef6c00' : '#2e7d4f') + ';border-radius:6px;padding:8px;font-size:13px;background:' + (bad ? '#fdecea' : warn ? '#fff4e5' : '#eef7f1') + '">' +
       '<b style="font-size:14px;color:' + (bad ? '#b71c1c' : warn ? '#8a5a00' : '#1b5e20') + '">' + (bad ? '⚠ 出貨前比對：有問題，請先確認' : res.pkError && !res.batches.some(function (r) { return r.issues.length; }) ? '？ 出貨前比對：車號都有，但理貨表格沒有比對到' : warn ? '？ 出貨前比對：有地方要留意' : '✓ 出貨前比對：馬可後台跟理貨表格一致、車號都有') + '</b>';
     if (res.pkError) h += '<div style="color:#b71c1c;margin-top:4px">' + esc(res.pkError) + '</div>';
+    if (res.tallyError) h += '<div style="color:#b71c1c;margin-top:4px">⚠ ' + esc(res.tallyError) + '，自取只照訂單備註判斷（組長手動加／取消的看不到）。'
+      + (res.tallyNoUrl ? ' <a href="#" id="mk-tally-set" style="color:#0b57d0">貼上理貨作業網址</a>' : '') + '</div>';
     res.batches.forEach(function (r) {
       h += '<div style="margin-top:6px"><b>批次 ' + esc(r.b.no) + '</b>' + (r.stat.items ? '<span style="color:#666">（' + r.stat.orders + ' 張單、' + r.stat.items + ' 項有對到理貨表格）</span>' : '') + '：' + (r.issues.length ? '' : '<span style="color:#1b5e20">✓ 沒問題</span>');
+      (r.notes || []).forEach(function (x) {
+        h += '<div style="color:#111;margin-left:8px"><b>● ' + esc(x.t) + '</b></div>';
+        if (x.list && x.list.length) h += '<div style="margin-left:22px;color:#333;font-size:12px">' + x.list.slice(0, 15).map(esc).join('<br>') + (x.list.length > 15 ? '<br>…還有 ' + (x.list.length - 15) + ' 筆' : '') + '</div>';
+      });
       r.issues.forEach(function (x) {
         h += '<div style="color:' + (x.lv > 1 ? '#b71c1c' : '#8a5a00') + ';margin-left:8px">' + (x.lv > 1 ? '⚠ ' : '？ ') + esc(x.t) + '</div>';
         if (x.list && x.list.length) h += '<div style="margin-left:22px;color:#333;font-size:12px">' + x.list.slice(0, 15).map(esc).join('<br>') + (x.list.length > 15 ? '<br>…還有 ' + (x.list.length - 15) + ' 筆' : '') + '</div>';
@@ -673,7 +819,19 @@
     });
     h += '<div style="margin-top:6px;color:#333">' + (bad ? '請先到後台處理（匯入理貨結果、補配送路線等），再重新勾選批次比對一次。確定不用處理，再按一次下面的紅色按鈕。' : '再按一次下面的按鈕產生出貨單。') + '</div></div>';
     panel.querySelector('#mk-checkres').innerHTML = h;
-    return { bad: bad, warn: warn };
+    var setLink = panel.querySelector('#mk-tally-set');
+    if (setLink) setLink.onclick = function (e) { // 第一次用：貼上理貨作業的網址（只存在這台電腦），存好之後重新比對
+      e.preventDefault();
+      var u = String(prompt('請貼上「理貨作業」的網址（平板上開的那個，結尾是 /exec）') || '').trim().replace(/[?#].*$/, '');
+      if (!u) return;
+      if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(u)) { alert('網址不對：要是 https://script.google.com/macros/s/…/exec'); return; }
+      try { localStorage.setItem(TALLY_URL_KEY, u); } catch (err) {}
+      resetCheck();
+      status('已存好理貨作業網址，請再按一次「產生出貨單」重新比對。');
+    };
+    var pickMap = {};
+    res.batches.forEach(function (r) { if (r.pick) pickMap[r.b.id] = r.pick; });
+    return { bad: bad, warn: warn, pick: pickMap };
   }
 
   panel.querySelector('#mk-go').onclick = async function () {
@@ -697,7 +855,7 @@
         return;
       }
     }
-    var opts = { skipCancel: panel.querySelector('#mk-skipcancel').checked, autoAlloc: panel.querySelector('#mk-autoalloc').checked };
+    var opts = { skipCancel: panel.querySelector('#mk-skipcancel').checked, autoAlloc: panel.querySelector('#mk-autoalloc').checked, pick: (check.res && check.res.pick) || {} };
     /* 出貨前比對：這次勾的批次還沒比對過 → 先比對、列出結果，不產生（再按一次才產生） */
     if (check.key !== pickedKey()) {
       var goBtn = this;
@@ -710,6 +868,7 @@
         cr = { bad: true };
       }
       check = { key: pickedKey(), res: cr };
+      opts.pick = (cr && cr.pick) || {};
       goBtn.disabled = false; goBtn.style.opacity = 1;
       goBtn.textContent = cr.bad ? '已看過，仍要產生出貨單' : '比對完成，產生出貨單';
       goBtn.style.background = cr.bad ? '#c62828' : '#2e7d4f';
@@ -739,8 +898,10 @@
       this.disabled = false; this.style.opacity = 1;
       return;
     }
-    var cssText = null, wrapperChain = null, sections = [], warns = [], allocNotes = [], missedNotes = [];
+    var cssText = null, wrapperChain = null, sections = [], warns = [], allocNotes = [], missedNotes = [], pickNames = [], pickWarns = [];
     results.forEach(function (r) {
+      pickNames = pickNames.concat(r.pickNames || []);
+      pickWarns = pickWarns.concat(r.pickWarn || []);
       if (r.allocLog && r.allocLog.length) allocNotes.push(r.b.no + '：' + r.allocLog.join('；'));
       if (r.allocMissed && r.allocMissed.length) missedNotes.push('批次 ' + r.b.no + ' 有 ' + r.allocMissed.length + ' 張沒分到車次：' + r.allocMissed.map(function (x) { return x.route + ' ' + x.name; }).join('、'));
       warns = warns.concat(r.warns || []);
@@ -778,7 +939,7 @@
     var nCust = Object.keys(grp).length;
 
     var counts = {};
-    sections.forEach(function (s) { var L = s.k.letter === '~' ? '未分車' : s.k.letter + ' 車'; counts[L] = (counts[L] || 0) + 1; });
+    sections.forEach(function (s) { var L = s.k.letter === '~' ? '未分車' : s.k.letter === '|' ? '自取' : s.k.letter + ' 車'; counts[L] = (counts[L] || 0) + 1; });
     var summary = Object.keys(counts).map(function (k) { return '<b>' + k + '</b> ' + counts[k] + ' 張'; }).join('　');
     var nOrders = sections.length;
 
@@ -813,6 +974,8 @@
         : '<button onclick="window.print()">列印</button>') + '共 <b>' + nCust + '</b> 位客戶、<b>' + nOrders + '</b> 張訂單、<b>' + nPages + '</b> 頁，已依車號排序（同車同客人排在一起）：' + summary
       + (multi.length ? '<div style="margin-top:4px">品項較多、印成多頁的：' + multi.map(function (s) { return esc(s.k.label + ' ' + s.o.name) + '（' + s.pages + ' 頁）'; }).join('、') + '，每頁都有抬頭和「第 X/Y 頁」。</div>' : '')
       + (noPriceNames.length ? '<div style="margin-top:4px">預算制、<b>不印價格</b>的：' + esc(noPriceNames.join('、')) + '</div>' : '')
+      + (pickNames.length ? '<div style="margin-top:4px"><b>自取 ' + pickNames.length + ' 張</b>（車號印「自取」，排在最後一疊，不要交給司機）：' + esc(pickNames.join('、')) + '</div>' : '')
+      + (pickWarns.length ? '<div style="margin-top:4px;background:#fdecea;border:2px solid #c62828;color:#b71c1c;border-radius:6px;padding:6px 10px"><b>⚠ 自取要確認</b><br>' + pickWarns.map(esc).join('<br>') + '</div>' : '')
       + (allocNotes.length ? '<div style="margin-top:4px;color:#8a5a00">自動分配車次：' + esc(allocNotes.join('　')) + '</div>' : '')
       + (warns.length ? '<div class="mk-warn">⚠ ' + esc(warns.join('\n⚠ ')) + '</div>' : '')
       + '<details><summary style="cursor:pointer;margin-top:6px">查看列印順序</summary><table><tr><td>#</td><td>車次</td><td>客戶</td><td>訂單編號</td><td>批次</td></tr>' + listRows + '</table></details>'
@@ -825,7 +988,7 @@
     if (win && !win.closed) {
       win.document.open(); win.document.write(out); win.document.close();
       if (missedAlert) setTimeout(function () { try { win.focus(); win.alert(missedAlert); } catch (e) { alert(missedAlert); } }, 300);
-      status(missedText + '完成！共 ' + nCust + ' 位客戶、' + nOrders + ' 張訂單、' + nPages + ' 頁，已在新分頁開啟（用時 ' + Math.round((Date.now() - T0) / 1000) + ' 秒）。' + (allocNotes.length ? '\n自動分配車次：' + allocNotes.join('；') : '') + (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : ''));
+      status(missedText + '完成！共 ' + nCust + ' 位客戶、' + nOrders + ' 張訂單、' + nPages + ' 頁，已在新分頁開啟（用時 ' + Math.round((Date.now() - T0) / 1000) + ' 秒）。' + (pickNames.length ? '\n自取 ' + pickNames.length + ' 張：' + pickNames.join('、') : '') + (pickWarns.length ? '\n⚠ 自取要確認：' + pickWarns.join('\n⚠ ') : '') + (allocNotes.length ? '\n自動分配車次：' + allocNotes.join('；') : '') + (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : ''));
     } else {
       status('瀏覽器擋住了新分頁，改在目前頁面顯示（列印完按「上一頁」回後台）。');
       document.open(); document.write(out); document.close();
@@ -868,6 +1031,7 @@
     var ths = [].map.call(box.querySelectorAll('thead th'), txt);
     var iRoute = ths.findIndex(function (x) { return x.indexOf('配送路線') >= 0; });
     var iName = ths.findIndex(function (x) { return x.indexOf('客戶名稱') >= 0; });
+    var iNote = ths.findIndex(function (x) { return x.indexOf('訂單備註') >= 0; });
     var out = [];
     box.querySelectorAll('tbody tr').forEach(function (tr) {
       var tds = tr.children;
@@ -876,7 +1040,10 @@
       var route = iRoute >= 0 && tds[iRoute] ? txt(tds[iRoute]) : '';
       var m = /(\d+)\s*車/.exec(route);
       var n = m ? parseInt(m[1], 10) : 0;
-      out.push({ cb: cb, route: route || '-', n: n, letter: n >= 1 && n <= LETTERS.length ? LETTERS[n - 1] : '', name: iName >= 0 && tds[iName] ? txt(tds[iName]) : '' });
+      /* 「客戶地址／訂單備註」那一格有兩段字：地址、訂單備註（沒有就是 -） */
+      var ps = iNote >= 0 && tds[iNote] ? tds[iNote].querySelectorAll('p') : [];
+      var note = ps.length ? txt(ps[ps.length - 1]) : '';
+      out.push({ cb: cb, id: rowOrderId(tr), route: route || '-', n: n, letter: n >= 1 && n <= LETTERS.length ? LETTERS[n - 1] : '', name: iName >= 0 && tds[iName] ? txt(tds[iName]) : '', note: note === '-' ? '' : note });
     });
     return out;
   }
@@ -921,16 +1088,16 @@
     try { fetch(OK_API, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ action: 'log', rows: rows }) }).catch(function () {}); } catch (e) {}
   }
   var allocQueue = Promise.resolve();
-  function allocRun(b) {
-    var p = allocQueue.then(function () { return allocRunOne(b); });
+  function allocRun(b, pk) {
+    var p = allocQueue.then(function () { return allocRunOne(b, pk); });
     allocQueue = p.catch(function () {});
     return p;
   }
-  async function allocRunOne(b) {
+  async function allocRunOne(b, pk) {
     var log = [], changed = false, last = null;
     for (var tryNo = 1; tryNo <= 2; tryNo++) {
       var r;
-      try { r = await allocOnce(b); }
+      try { r = await allocOnce(b, pk); }
       catch (e) { r = { log: ['⚠ 分配車次出錯：' + (e && e.message || e)], changed: false, left: null }; }
       if (tryNo === 2) r.log = r.log.map(function (s) { return '重試：' + s; });
       log = log.concat(r.log);
@@ -944,22 +1111,28 @@
     return { log: log, changed: changed, missed: missed.map(function (x) { return { route: x.route, name: x.name }; }) };
   }
 
-  async function allocOnce(b) {
+  /* pk＝自取：{ ids: {訂單ID: 1}（理貨儀表板列為自取的單）, byNote: true（問不到理貨 App 時，照那一列的訂單備註判斷）} */
+  async function allocOnce(b, pk) {
     var log = [], changed = false, left = null;
+    var isPick = function (r) {
+      if (!pk || r.n < 1 || r.cb.disabled) return false; // 沒有配送路線的單後台不能勾，不處理
+      return !!((r.id && pk.ids && pk.ids[r.id]) || (pk.byNote && pickupFromText(r.note)));
+    };
     var f = await loadFrame(ORIGIN + '/delivery-batch/edit/' + b.id + '?pageType=vehicle', function (d) { return readVehicles(d) ? 1 : 0; }, 40000);
     var doc = f.frame.contentDocument;
     try {
       var vehicles = await showVehicles(doc);
       var rows = await showOrders(doc);
-      var todo = rows.filter(function (r) { return r.letter && !r.cb.disabled; });
-      var need = LETTERS.split('').filter(function (L) { return todo.some(function (r) { return r.letter === L; }); });
+      var todo = rows.filter(function (r) { return (r.letter || isPick(r)) && !r.cb.disabled; });
+      var need = LETTERS.split('').filter(function (L) { return todo.some(function (r) { return r.letter === L && !isPick(r); }); });
+      if (todo.some(isPick)) need.push(PICKUP_LETTER); // 自取專用車次（後台新增車次是照字母順序給，中間缺的會一起補）
       var missing = need.filter(function (L) { return vehicles.indexOf(L) < 0; });
 
       /* 1) 缺車次就新增（後台會自動取下一個字母，例如 E、F） */
       if (missing.length) {
         vehicles = await showVehicles(doc);
         var addedNames = [];
-        for (var guard = 0; guard < 6 && need.some(function (L) { return vehicles.indexOf(L) < 0; }); guard++) {
+        for (var guard = 0; guard < 8 && need.some(function (L) { return vehicles.indexOf(L) < 0; }); guard++) {
           var before = vehicles.length;
           btn(doc, '新增車次').click();
           var v = await waitFor(function () { var x = readVehicles(doc); return x && x.length > before ? x : null; }, 12000);
@@ -974,27 +1147,29 @@
         rows = await showOrders(doc);
       }
 
-      /* 2) 依配送路線分到對應車次 */
-      for (var n = 1; n <= LETTERS.length; n++) {
-        var L = LETTERS[n - 1];
+      /* 2) 先把自取的單分到自取車次，再依配送路線分到對應車次（n = 0 那一輪是自取） */
+      for (var n = 0; n <= LETTERS.length; n++) {
+        var L = n ? LETTERS[n - 1] : PICKUP_LETTER;
+        var what = n ? n + '車' : '自取';
+        var inGroup = n ? (function (nn) { return function (r) { return r.n === nn && !r.cb.disabled && !isPick(r); }; })(n) : isPick;
         rows = readUnalloc(doc) || [];
-        var mine = rows.filter(function (r) { return r.n === n && !r.cb.disabled; });
+        var mine = rows.filter(inGroup);
         if (!mine.length) continue;
-        if (vehicles.indexOf(L) < 0) { log.push('⚠ 沒有車次 ' + L + '，' + n + '車 ' + mine.length + ' 筆沒分配'); continue; }
-        rows.forEach(function (r) { if (r.cb.checked && r.n !== n) r.cb.click(); });
+        if (vehicles.indexOf(L) < 0) { log.push('⚠ 沒有車次 ' + L + '，' + what + ' ' + mine.length + ' 筆沒分配'); continue; }
+        rows.forEach(function (r) { if (r.cb.checked && mine.indexOf(r) < 0) r.cb.click(); });
         mine.forEach(function (r) { if (!r.cb.checked) r.cb.click(); });
         var ab = await waitFor(function () {
           var sel = (/已選訂單：\s*(\d+)/.exec(doc.body.innerText) || [])[1];
           return +sel === mine.length && btn(doc, '分配車次');
         }, 6000);
-        if (!ab) { log.push('⚠ ' + n + '車 勾選失敗，沒分配'); continue; }
+        if (!ab) { log.push('⚠ ' + what + ' 勾選失敗，沒分配'); continue; }
         ab.click();
         var item = await waitFor(function () {
           return [].find.call(doc.querySelectorAll('li[role="menuitem"], .MuiMenuItem-root'), function (li) { return txt(li) === L; });
         }, 8000);
-        if (!item) { log.push('⚠ 選單裡沒有車次 ' + L + '（' + n + '車）'); continue; }
+        if (!item) { log.push('⚠ 選單裡沒有車次 ' + L + '（' + what + '）'); continue; }
         if (item.getAttribute('aria-disabled') === 'true' || item.classList.contains('Mui-disabled')) {
-          log.push('⚠ 車次 ' + L + ' 已出貨，' + n + '車 ' + mine.length + ' 筆沒分配');
+          log.push('⚠ 車次 ' + L + ' 已出貨，' + what + ' ' + mine.length + ' 筆沒分配');
           var bd = doc.querySelector('.MuiBackdrop-root, .MuiPopover-root > div[aria-hidden]'); if (bd) bd.click();
           mine.forEach(function (r) { if (r.cb.checked) r.cb.click(); });
           await sleep(300);
@@ -1002,10 +1177,10 @@
         }
         item.click();
         var ok = await waitFor(function () {
-          var r = readUnalloc(doc); return r && !r.some(function (x) { return x.n === n && !x.cb.disabled; }) ? 1 : null;
+          var r = readUnalloc(doc); return r && !r.some(inGroup) ? 1 : null;
         }, 20000);
-        if (ok) { changed = true; log.push(n + '車→' + L + ' ' + mine.length + ' 筆'); }
-        else log.push('⚠ ' + n + '車→' + L + ' 分配後沒看到更新，請到後台確認');
+        if (ok) { changed = true; log.push(what + '→' + L + ' ' + mine.length + ' 筆'); }
+        else log.push('⚠ ' + what + '→' + L + ' 分配後沒看到更新，請到後台確認');
         await waitFor(stable(function () { return readUnalloc(doc); }, 2), 5000);
       }
       await waitFor(stable(function () { return readUnalloc(doc); }, 3), 6000);
