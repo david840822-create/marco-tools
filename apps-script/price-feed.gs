@@ -167,8 +167,15 @@ function recordSeen_(seen, stop) {
 }
 
 /* ===== 定時寄信提醒：今天的批次還沒更新價格 =====
- * 排程（setupPriceReminder 建立）：每天 19:00 左右、凌晨 00:30 左右（還算前一天）各檢查一次。
- * 有問題才寄信，寄給這個 Apps Script 的擁有者（程式碼裡不放信箱）。 */
+ * 排程（setupPriceReminder 建立）：每天 21:30 左右、凌晨 00:30 左右（還算前一天）各檢查一次。有問題才寄信。
+ * 收件人放在指令碼屬性 PRICE_REMIND_EMAIL（負責更新價格的人，可多個，用逗號隔開；程式碼和 GitHub 都不放信箱）：
+ *   21:30 → 只寄給他們；00:30 還沒更新 → 再寄一次，並同時寄給這個 Apps Script 的擁有者。
+ *   沒設定 PRICE_REMIND_EMAIL → 跟以前一樣只寄給擁有者。
+ * （2026-12-02 擁有者要求：原本 19:00 寄給擁有者，但負責的人 21 點多才開始更新，幾乎每天都寄
+ *   → 改成 21:30、寄給負責的人。） */
+function priceRemindTo_() {
+  return String(PropertiesService.getScriptProperties().getProperty('PRICE_REMIND_EMAIL') || '').replace(/\s+/g, '');
+}
 function priceReminderText_() {
   var day = Utilities.formatDate(workDay_(), TIME_ZONE, 'yyyy-MM-dd');
   var md = Number(day.slice(5, 7)) + '/' + Number(day.slice(8));
@@ -186,12 +193,18 @@ function priceReminderText_() {
   return { problem: problem, md: md, body: lines.join('\n') };
 }
 function checkPriceReminder() {
-  allocMissedMail_(Session.getEffectiveUser().getEmail());
   var r = priceReminderText_();
   if (!r.problem) return;
-  MailApp.sendEmail(Session.getEffectiveUser().getEmail(), '⚠ 馬可：' + r.problem,
+  var owner = Session.getEffectiveUser().getEmail(), to = priceRemindTo_();
+  var late = Number(Utilities.formatDate(new Date(), TIME_ZONE, 'H')) < 6; // 凌晨那一次（00:30）
+  MailApp.sendEmail(!to ? owner : (late ? to + ',' + owner : to), '⚠ 馬可：' + r.problem,
     r.problem + '，請行政到後台按「馬可小幫手 → 💲 更新批次價格」。\n\n' + r.body +
+    (to && late ? '\n\n（晚上 21:30 已經提醒過一次，到現在還沒更新，所以這封也寄給負責人。）' : '') +
     '\n\n後台：https://supply-admin.super-marco.com/delivery-batch/list\n（這封信由 Apps Script「每日報價自動備份」的價格提醒寄出）');
+}
+/* 「車次沒分完」寄給擁有者：維持原本 19:00、00:30 這兩次（原本寫在 checkPriceReminder 裡，價格提醒改時間後分出來） */
+function checkAllocMissed() {
+  allocMissedMail_(Session.getEffectiveUser().getEmail());
 }
 /* ===== 常態 OK 清單「待審核」提醒信：寄給主管 =====
  * 收件人放在指令碼屬性 SUPERVISOR_EMAIL（可多個，用逗號隔開；程式碼和 GitHub 都不放信箱）。
@@ -270,17 +283,25 @@ function setupOkReminder() {
     okPendingCounts_().map(function (x) { return x.name + ' ' + x.n + ' 筆'; }).join('、'));
 }
 
-/* 在編輯器手動執行一次：建立排程，並寄一封測試信 */
+/* 在編輯器手動執行一次：建立排程（價格提醒 21:30、00:30；車次沒分完 19:00、00:30），並寄一封測試信給擁有者。
+ * 改了 PRICE_REMIND_EMAIL 不用重跑（每次寄信都重新讀）；改時間才要重跑。 */
 function setupPriceReminder() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'checkPriceReminder') ScriptApp.deleteTrigger(t);
+    var h = t.getHandlerFunction();
+    if (h === 'checkPriceReminder' || h === 'checkAllocMissed') ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('checkPriceReminder').timeBased().everyDays(1).atHour(19).nearMinute(0).inTimezone(TIME_ZONE).create();
+  ScriptApp.newTrigger('checkPriceReminder').timeBased().everyDays(1).atHour(21).nearMinute(30).inTimezone(TIME_ZONE).create();
   ScriptApp.newTrigger('checkPriceReminder').timeBased().everyDays(1).atHour(0).nearMinute(30).inTimezone(TIME_ZONE).create();
-  var r = priceReminderText_();
+  ScriptApp.newTrigger('checkAllocMissed').timeBased().everyDays(1).atHour(19).nearMinute(0).inTimezone(TIME_ZONE).create();
+  ScriptApp.newTrigger('checkAllocMissed').timeBased().everyDays(1).atHour(0).nearMinute(30).inTimezone(TIME_ZONE).create();
+  var r = priceReminderText_(), to = priceRemindTo_();
   MailApp.sendEmail(Session.getEffectiveUser().getEmail(), '✅ 馬可：價格更新提醒已設定（測試信）',
-    '之後每天 19:00 左右、凌晨 00:30 左右檢查一次，今天的批次有沒更新價格的才會寄信。\n\n目前狀態（' + r.md + '）：' + (r.problem || '沒有問題') + '\n' + r.body);
-  console.log('已建立排程並寄出測試信');
+    '之後每天 21:30 左右、凌晨 00:30 左右檢查一次，今天第一批還沒更新價格才會寄信。' +
+    '\n・21:30 寄給：' + (to || '你（還沒設定 PRICE_REMIND_EMAIL）') +
+    '\n・00:30 還沒更新：寄給 ' + (to ? to + '，也寄給你' : '你') +
+    '\n\n目前狀態（' + r.md + '）：' + (r.problem || '沒有問題') + '\n' + r.body);
+  console.log('已建立排程（價格提醒 21:30、00:30；車次沒分完 19:00、00:30）並寄出測試信；價格提醒收件人 ' +
+    (to ? to.split(',').length + ' 位' : '還沒設定（寄給擁有者）'));
 }
 
 /* 價格檔名的日期（Mdd）＋ 月資料夾的年份 → yyyy-MM-dd */
