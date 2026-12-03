@@ -38,6 +38,8 @@ var TL = {
   HIDE_TABS: ['下拉選單設定', '人員名單', '客戶名單'],                                  // 平常不用看的
   PAUSE_DAYS: 30,     // 客戶超過幾天沒出現在理貨表格 → 暫停
   BACKFILL_DAYS: 45,  // 第一次同步往回抓幾天的理貨表格
+  // 理貨表格放在共用雲端硬碟「蔬鄉"日常作業"」：當天的在資料夾裡，之後收進「理貨表格N月」子資料夾
+  TALLY_ROOT: '1Qz0ufLQuBCeMcNcDsm2PVYNDyRAZSrmN',
   ROWS: 1000,      // 資料列準備到第幾列
   FIRST: 3,        // 第 1 列說明、第 2 列標題、第 3 列開始是資料
   TZ: 'Asia/Taipei',
@@ -403,6 +405,12 @@ function TL_mergePeople_(ss) {
     if (!r[2] && mail) r[2] = mail;
     if (!r[4] && note) r[4] = note;
   });
+  // 整理舊備註：已經對到名字的「還不確定…」、已經有信箱的「信箱還沒拿到…」
+  rows.forEach(function (r) {
+    var nt = String(r[4] || '');
+    if (r[0] && nt.indexOf('還不確定是名單上哪一位') >= 0) r[4] = nt.split('：')[0];
+    if (r[2] && nt.indexOf('信箱還沒拿到') === 0) r[4] = '';
+  });
   sh.getRange(2, 1, rows.length, 5).setValues(rows);
   sh.getRange(2, 4, rows.length, 1).insertCheckboxes();
 }
@@ -487,16 +495,7 @@ function TL_syncCustomers_(ss, deadline) {
     var cursor = props.getProperty('TL_CUST_CURSOR');
     var since = cursor ? new Date(cursor) : new Date(Date.now() - TL.BACKFILL_DAYS * 24 * 3600 * 1000);
     var settle = Date.now() - 30 * 60 * 1000; // 剛建好 30 分鐘內的先不看（可能還在寫入）
-    var q = "title contains '理貨表格' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false" +
-      " and createdDate > '" + Utilities.formatDate(since, 'UTC', "yyyy-MM-dd'T'HH:mm:ss") + "'";
-    var it = DriveApp.searchFiles(q), files = [];
-    while (it.hasNext()) {
-      var f = it.next(), title = f.getName(), created = f.getDateCreated();
-      if (!/^\d{1,2}\/\d{1,2}第.+批理貨表格/.test(title) || /測試/.test(title)) continue;
-      if (created.getTime() > settle || created.getTime() <= since.getTime()) continue;
-      files.push({ id: f.getId(), title: title, created: created });
-    }
-    files.sort(function (a, b) { return a.created - b.created; });
+    var files = TL_findBatchFiles_(since, settle);
 
     var sh = ss.getSheetByName(TL.CUST);
     var data = TL_custRead_(sh), rows = data.rows, index = data.index;
@@ -535,6 +534,51 @@ function TL_syncCustomers_(ss, deadline) {
   } finally {
     lock.releaseLock();
   }
+}
+
+// 找 since 之後建立的理貨表格（依建立時間排序）。
+// 先走資料夾（共用雲端硬碟，不用搜尋語法）；找不到再用搜尋（2026-12-03 第一版用搜尋語法被拒：「下列引數無效：q」）。
+function TL_findBatchFiles_(since, settle) {
+  var files = [], seen = {};
+  var take = function (it) {
+    while (it.hasNext()) {
+      var f = it.next(), title = f.getName();
+      if (!/^\d{1,2}\/\d{1,2}第.+批理貨表格/.test(title) || /測試/.test(title)) continue;
+      var id = f.getId();
+      if (seen[id]) continue;
+      var created = f.getDateCreated();
+      if (created.getTime() > settle || created.getTime() <= since.getTime()) continue;
+      seen[id] = true;
+      files.push({ id: id, title: title, created: created });
+    }
+  };
+  // 要看的月份資料夾（since 的前一個月到今天；12/1、12/2 的表格曾經放在「理貨表格11月」）
+  var months = {}, d = new Date(since.getTime());
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
+  while (d.getTime() <= Date.now()) { months[d.getMonth() + 1] = true; d.setMonth(d.getMonth() + 1); }
+  try {
+    var root = DriveApp.getFolderById(TL.TALLY_ROOT);
+    take(root.getFilesByType(MimeType.GOOGLE_SHEETS));
+    var subs = root.getFolders();
+    while (subs.hasNext()) {
+      var sub = subs.next(), name = sub.getName();
+      if (!/理貨表格/.test(name)) continue;
+      var m = name.match(/(\d{1,2})月/);
+      if (m && !months[Number(m[1])]) continue;
+      take(sub.getFilesByType(MimeType.GOOGLE_SHEETS));
+    }
+  } catch (e) {
+    console.warn('理貨表格資料夾讀不到：' + e);
+  }
+  if (!files.length) {
+    var queries = ["title contains '理貨表格' and trashed = false", "name contains '理貨表格' and trashed = false"];
+    for (var i = 0; i < queries.length && !files.length; i++) {
+      try { take(DriveApp.searchFiles(queries[i])); } catch (e2) { console.warn('搜尋不行：' + queries[i] + '：' + e2); }
+    }
+  }
+  files.sort(function (a, b) { return a.created - b.created; });
+  return files;
 }
 
 // 批次日期（字串 yyyy/MM/dd）：檔名「…理貨表格_26/12/02 22:40:29」→ 2026/12/02；沒有就用建立日期
