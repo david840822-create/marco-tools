@@ -14,8 +14,13 @@
  * 人員的信箱填在試算表「人員名單」分頁（試算表本身是私人的）。
  */
 
-// 第一次建立「人員名單」時要多加的人或要補的信箱：[姓名, 部門, 信箱]。公開版保持空白。
+// 要加進「人員名單」的人或要補的信箱：[姓名, 部門, 信箱, 備註]。
+// 名單裡已經有這個名字 → 只補空白的部門、信箱；姓名留空 → 用信箱比對，沒有就加一列。
+// 公開版保持空白（信箱只放在私人版本或試算表裡）。
 var TL_EXTRA_PEOPLE = [];
+
+// 要先放進「客戶名單」的客戶（理貨表格看不到的，例如醫院）：[客戶名稱, 手動設定, 備註]。公開版保持空白。
+var TL_EXTRA_CUSTOMERS = [];
 
 var TL = {
   SS_ID: '1cMlszHzbHvAK_BVps4FC8dahIrsNoK_V2q2qpzcWbAI',
@@ -26,6 +31,13 @@ var TL = {
   CUST: '客戶名單',
   LISTS: '下拉選單設定',
   LINE_PEOPLE: 'LINE機器人 任務中心-人員對照表',
+  // 不用了、要刪掉的舊分頁（LINE 機器人那一套，使用者 2026-12-03 說刪）
+  OLD_SHEETS: ['LINE機器人 任務中心-訊息紀錄', 'LINE機器人 任務中心-人員對照表', 'LINE機器人 任務中心-待辦看板',
+    '控制面板', '流程適用客戶', '流程模板'],
+  FRONT_TABS: ['任務中心-尚未交辦事項', '疏失記錄表格', '客服交接記錄表格', '每週盤點'], // 排在最前面
+  HIDE_TABS: ['下拉選單設定', '人員名單', '客戶名單'],                                  // 平常不用看的
+  PAUSE_DAYS: 30,     // 客戶超過幾天沒出現在理貨表格 → 暫停
+  BACKFILL_DAYS: 45,  // 第一次同步往回抓幾天的理貨表格
   ROWS: 1000,      // 資料列準備到第幾列
   FIRST: 3,        // 第 1 列說明、第 2 列標題、第 3 列開始是資料
   TZ: 'Asia/Taipei',
@@ -80,17 +92,23 @@ var TL_CS_COLS = [
 /* ================= 第一次設定（執行這個） ================= */
 
 function TL_setup() {
+  var t0 = Date.now();
   var ss = SpreadsheetApp.openById(TL.SS_ID);
   var lists = TL_setupLists_(ss);
   TL_setupPeople_(ss);
+  TL_mergePeople_(ss);
   TL_setBlameFormula_(ss);
   TL_setupCustomers_(ss);
   TL_setupErr_(ss, lists);
   TL_setupCs_(ss, lists);
   TL_setupWeek_(ss);
+  TL_cleanupOnce_(ss);
   TL_setupTriggers_(ss);
   SpreadsheetApp.flush();
-  Logger.log('完成：三張表、下拉選單、自動處理、每天 16:00／00:00 提醒信都設定好了。');
+  // 客戶名單第一次同步（抓近 45 天的理貨表格）。時間不夠會停在一半，之後每小時自動接著抓。
+  var r = TL_syncCustomers_(ss, t0 + 4.5 * 60 * 1000);
+  Logger.log('完成：三張表、下拉選單、自動處理、每天 16:00／00:00 提醒信都設定好了。\n' +
+    '客戶名單：看了 ' + r.files + ' 個理貨表格，新增 ' + r.added + ' 家客戶' + (r.more ? '（還沒看完，之後每小時會自動接著做）' : '') + '。');
 }
 
 /* ================= 編輯時自動處理（觸發器） ================= */
@@ -360,14 +378,229 @@ function TL_mapDept_(role) {
   return TL.DEPTS.indexOf(first) >= 0 ? first : '';
 }
 
+// 補人員名單（TL_EXTRA_PEOPLE）：已經有的名字只補空白的部門／信箱；只有信箱的用信箱比對
+function TL_mergePeople_(ss) {
+  if (!TL_EXTRA_PEOPLE.length) return;
+  var sh = ss.getSheetByName(TL.PEOPLE);
+  var n = Math.max(sh.getLastRow() - 1, 1);
+  var rows = sh.getRange(2, 1, n, 5).getValues();
+  TL_EXTRA_PEOPLE.forEach(function (p) {
+    var name = String(p[0] || '').trim(), dept = p[1] || '', mail = String(p[2] || '').trim(), note = p[3] || '';
+    var hit = -1;
+    for (var i = 0; i < rows.length; i++) {
+      var rn = String(rows[i][0]).trim(), rm = String(rows[i][2]).trim();
+      if ((name && rn === name) || (mail && rm.toLowerCase() === mail.toLowerCase())) { hit = i; break; }
+    }
+    if (hit < 0) {
+      for (var j = 0; j < rows.length; j++) if (rows[j][0] === '' && rows[j][2] === '') { hit = j; break; }
+      if (hit < 0) { rows.push(['', '', '', false, '']); hit = rows.length - 1; }
+      rows[hit] = [name, dept, mail, true, note];
+      return;
+    }
+    var r = rows[hit];
+    if (!r[0] && name) r[0] = name;
+    if (!r[1] && dept) r[1] = dept;
+    if (!r[2] && mail) r[2] = mail;
+    if (!r[4] && note) r[4] = note;
+  });
+  sh.getRange(2, 1, rows.length, 5).setValues(rows);
+  sh.getRange(2, 4, rows.length, 1).insertCheckboxes();
+}
+
+/* ================= 客戶名單（自動跟著理貨表格更新） =================
+ * 來源：每一批的「…理貨表格_yy/MM/dd …」試算表（馬可的訂單匯出），「客戶簡稱」欄。
+ *   新客戶 → 自動加一列；每次叫貨更新「最後叫貨日」。
+ *   超過 PAUSE_DAYS 天沒叫貨 → 狀態變「暫停」，不出現在下拉選單；又叫貨就自動恢復。
+ *   「手動設定」選「停止合作」或「合作中」會蓋過自動判斷（醫院等不經理貨表格的客戶用「合作中」）。
+ * 每小時自動跑一次（TL_syncCustomers），只看上次之後新建的理貨表格。
+ */
+var TL_CUST_HEAD = ['客戶名稱', '狀態（自動）', '最後叫貨日（自動）', '叫貨批次數（自動）', '手動設定', '備註', '', '下拉選單用（自動）'];
+
 function TL_setupCustomers_(ss) {
-  var sh = ss.getSheetByName(TL.CUST);
-  if (sh) return;
-  sh = ss.insertSheet(TL.CUST);
-  sh.getRange('A1:B1').setValues([['客戶名稱', '備註']]).setFontWeight('bold').setBackground(TL.C_BANNER);
-  sh.getRange('A1').setNote('從馬可後台的客戶清單貼過來，一列一個客戶。\n疏失表、客服交接表的「客戶」下拉選單就是這一欄。');
-  sh.setColumnWidth(1, 220); sh.setColumnWidth(2, 240);
+  var sh = ss.getSheetByName(TL.CUST) || ss.insertSheet(TL.CUST);
+  // 舊版只有「客戶名稱、備註」兩欄 → 備註搬到 F 欄
+  if (sh.getRange('B1').getValue() === '備註') {
+    var last = Math.max(sh.getLastRow(), 2);
+    var notes = sh.getRange(1, 2, last, 1).getValues();
+    sh.getRange(1, 2, last, 1).clearContent();
+    sh.getRange(1, 6, last, 1).setValues(notes);
+  }
+  sh.getRange(1, 1, 1, TL_CUST_HEAD.length).setValues([TL_CUST_HEAD]).setFontWeight('bold').setBackground(TL.C_BANNER).setWrap(true);
+  var P = TL.PAUSE_DAYS;
+  sh.getRange('B1').setFormula(
+    '={"狀態（自動）";ARRAYFORMULA(IF(A2:A="","",IF(E2:E="停止合作","⛔ 停止合作",IF(E2:E="合作中","合作中",' +
+    'IF(C2:C="","暫停（理貨表格沒看到）",IF(TODAY()-C2:C>' + P + ',"暫停（' + P + '天以上沒叫貨）","合作中"))))))}');
+  sh.getRange('H1').setFormula(
+    '={"下拉選單用（自動）";IFERROR(SORT(FILTER(A2:A,B2:B="合作中"),FILTER(C2:C,B2:B="合作中"),FALSE),"")}');
+  sh.getRange('A1').setNote('客戶名單會自動跟著每一批的理貨表格更新（每小時一次）：\n' +
+    '・新客戶自動加進來\n・超過 ' + P + ' 天沒叫貨自動變「暫停」，不會出現在下拉選單；又叫貨就自動恢復\n' +
+    '理貨表格看不到的客戶（例如醫院）可以自己加在最下面，「手動設定」選「合作中」。');
+  sh.getRange('E1').setNote('留空＝自動判斷。\n停止合作：不再出現在下拉選單。\n合作中：一直出現（醫院等不經理貨表格的客戶）。');
+  sh.getRange('H1').setNote('疏失表、客服交接表的「客戶」下拉選單讀這一欄（合作中的客戶，最近有叫貨的排前面）。不要改。');
+  sh.getRange('E2:E3000').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['合作中', '停止合作'], true).setAllowInvalid(false).build());
+  sh.getRange('C2:C3000').setNumberFormat('yyyy/mm/dd');
+  [200, 170, 110, 90, 90, 260, 20, 200].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
   sh.setFrozenRows(1);
+
+  // 先放進名單的客戶（理貨表格看不到的）
+  if (TL_EXTRA_CUSTOMERS.length) {
+    var data = TL_custRead_(sh);
+    var add = [];
+    TL_EXTRA_CUSTOMERS.forEach(function (c) {
+      var name = String(c[0] || '').trim();
+      if (!name || data.index[name] !== undefined) return;
+      data.index[name] = -1;
+      add.push(c);
+    });
+    if (add.length) {
+      var r0 = data.rows.length + 2;
+      sh.getRange(r0, 1, add.length, 1).setValues(add.map(function (c) { return [c[0]]; }));
+      sh.getRange(r0, 5, add.length, 2).setValues(add.map(function (c) { return [c[1] || '', c[2] || '']; }));
+    }
+  }
+}
+
+// 觸發器（每小時）
+function TL_syncCustomers() {
+  TL_syncCustomers_(SpreadsheetApp.openById(TL.SS_ID), Date.now() + 4.5 * 60 * 1000);
+}
+
+// 讀客戶名單 A:D；日期一律轉成 'yyyy/MM/dd' 字串比較（避免時區差一天）
+function TL_custRead_(sh) {
+  var last = sh.getLastRow(), tz = sh.getParent().getSpreadsheetTimeZone();
+  var rows = last >= 2 ? sh.getRange(2, 1, last - 1, 4).getValues() : [];
+  rows.forEach(function (r) { if (r[2] instanceof Date) r[2] = Utilities.formatDate(r[2], tz, 'yyyy/MM/dd'); });
+  var end = rows.length;
+  while (end > 0 && rows[end - 1][0] === '') end--;
+  rows = rows.slice(0, end);
+  var index = {};
+  rows.forEach(function (r, i) { var k = String(r[0]).trim(); if (k && index[k] === undefined) index[k] = i; });
+  return { rows: rows, index: index };
+}
+
+function TL_syncCustomers_(ss, deadline) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return { files: 0, added: 0, more: true };
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var cursor = props.getProperty('TL_CUST_CURSOR');
+    var since = cursor ? new Date(cursor) : new Date(Date.now() - TL.BACKFILL_DAYS * 24 * 3600 * 1000);
+    var settle = Date.now() - 30 * 60 * 1000; // 剛建好 30 分鐘內的先不看（可能還在寫入）
+    var q = "title contains '理貨表格' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false" +
+      " and createdDate > '" + Utilities.formatDate(since, 'UTC', "yyyy-MM-dd'T'HH:mm:ss") + "'";
+    var it = DriveApp.searchFiles(q), files = [];
+    while (it.hasNext()) {
+      var f = it.next(), title = f.getName(), created = f.getDateCreated();
+      if (!/^\d{1,2}\/\d{1,2}第.+批理貨表格/.test(title) || /測試/.test(title)) continue;
+      if (created.getTime() > settle || created.getTime() <= since.getTime()) continue;
+      files.push({ id: f.getId(), title: title, created: created });
+    }
+    files.sort(function (a, b) { return a.created - b.created; });
+
+    var sh = ss.getSheetByName(TL.CUST);
+    var data = TL_custRead_(sh), rows = data.rows, index = data.index;
+    var added = [], done = 0, newCursor = cursor;
+    for (var i = 0; i < files.length; i++) {
+      if (Date.now() > deadline) break;
+      var f2 = files[i];
+      var day = TL_batchDay_(f2.title, f2.created);
+      var names = TL_batchCustomers_(f2.id);
+      if (names === null) { console.warn('讀不到：' + f2.title); }
+      (names || []).forEach(function (name) {
+        var k = index[name];
+        if (k === undefined) {
+          rows.push([name, '', day, 1]);
+          k = index[name] = rows.length - 1;
+          added.push(k);
+        } else {
+          var r = rows[k];
+          if (!r[2] || String(r[2]) < day) r[2] = day;
+          r[3] = (Number(r[3]) || 0) + 1;
+        }
+      });
+      done++;
+      newCursor = f2.created.toISOString();
+    }
+    if (rows.length) {
+      // A 欄（名稱）、C:D 欄（日期、次數）分開寫，B 欄是公式不能蓋
+      sh.getRange(2, 1, rows.length, 1).setValues(rows.map(function (r) { return [r[0]]; }));
+      sh.getRange(2, 3, rows.length, 2).setValues(rows.map(function (r) { return [r[2], r[3]]; }));
+      added.forEach(function (k) {
+        if (sh.getRange(k + 2, 6).getValue() === '') sh.getRange(k + 2, 6).setValue('自動加入（' + TL_fmt_(rows[k][2]) + ' 理貨表格）');
+      });
+    }
+    if (newCursor && newCursor !== cursor) props.setProperty('TL_CUST_CURSOR', newCursor);
+    return { files: done, added: added.length, more: done < files.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 批次日期（字串 yyyy/MM/dd）：檔名「…理貨表格_26/12/02 22:40:29」→ 2026/12/02；沒有就用建立日期
+function TL_batchDay_(title, created) {
+  var m = String(title).match(/_(\d{2})\/(\d{2})\/(\d{2})/);
+  return m ? '20' + m[1] + '/' + m[2] + '/' + m[3] : Utilities.formatDate(created, TL.TZ, 'yyyy/MM/dd');
+}
+
+// 讀一個理貨表格裡的客戶簡稱（輸入表格；沒有就用總覽）
+function TL_batchCustomers_(id) {
+  try {
+    var ss = SpreadsheetApp.openById(id);
+    var sh = ss.getSheetByName('輸入表格') || ss.getSheetByName('總覽');
+    if (!sh || sh.getLastRow() < 2) return [];
+    var head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+    var c = head.indexOf('客戶簡稱');
+    if (c < 0) return [];
+    var vals = sh.getRange(2, c + 1, sh.getLastRow() - 1, 1).getValues();
+    var seen = {}, out = [];
+    vals.forEach(function (v) {
+      var s = typeof v[0] === 'string' ? v[0].replace(/\s+/g, ' ').trim() : '';
+      if (!s || s.charAt(0) === '#' || seen[s]) return;
+      seen[s] = true; out.push(s);
+    });
+    return out;
+  } catch (e) {
+    return null;
+  }
+}
+
+function TL_fmt_(d) {
+  return String(d || '').slice(5);
+}
+
+/* ================= 整理分頁（只做一次） ================= */
+
+// 刪掉不用的舊分頁（LINE 機器人那一套）、把平常不用看的分頁藏起來、主要分頁排前面
+function TL_cleanupOnce_(ss) {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('TL_CLEANUP_V1')) return;
+  TL.OLD_SHEETS.forEach(function (n) {
+    var sh = ss.getSheetByName(n);
+    if (sh) { try { ss.deleteSheet(sh); } catch (x) { console.warn('刪不掉 ' + n + '：' + x); } }
+  });
+  TL_arrangeTabs_(ss);
+  props.setProperty('TL_CLEANUP_V1', new Date().toISOString());
+}
+
+function TL_arrangeTabs_(ss) {
+  try {
+    TL.FRONT_TABS.forEach(function (n, i) {
+      var sh = ss.getSheetByName(n);
+      if (!sh) return;
+      ss.setActiveSheet(sh);
+      ss.moveActiveSheet(i + 1);
+    });
+    TL.HIDE_TABS.forEach(function (n) {
+      var sh = ss.getSheetByName(n);
+      if (!sh) return;
+      ss.setActiveSheet(sh);
+      ss.moveActiveSheet(ss.getSheets().length);
+      sh.hideSheet();
+    });
+    var first = ss.getSheetByName(TL.ERR);
+    if (first) ss.setActiveSheet(first);
+  } catch (x) { console.warn('分頁排序沒成功：' + x); }
 }
 
 function TL_prepareLogSheet_(ss, name, cols, banner) {
@@ -457,7 +690,7 @@ function TL_setupErr_(ss, lists) {
     'IF(H3:H="退回重做","🔁 "&G3:G&" 退回重做","🟡 "&G3:G&" 處理中"))))))}');
 
   var people = ss.getSheetByName(TL.PEOPLE).getRange('A2:A200');
-  var cust = ss.getSheetByName(TL.CUST).getRange('A2:A5000');
+  var cust = ss.getSheetByName(TL.CUST).getRange('H2:H3000');
   sh.getRange('A3:A' + last).setDataValidation(TL_dvDate_());
   sh.getRange('E3:E' + last).setDataValidation(TL_dv_(cust, true, true, '可以打字搜尋；沒有的客戶直接打名字。'));
   sh.getRange('F3:F' + last).setDataValidation(TL_dv_(lists.types, true, false, '請從選單選；要新類型請加到「下拉選單設定」分頁。'));
@@ -491,7 +724,7 @@ function TL_setupCs_(ss, lists) {
     'IF(I3:I="等客人或廠商回覆","🔵 "&H3:H&" 等回覆","🟡 "&H3:H&" 處理中")))))}');
 
   var people = ss.getSheetByName(TL.PEOPLE).getRange('A2:A200');
-  var cust = ss.getSheetByName(TL.CUST).getRange('A2:A5000');
+  var cust = ss.getSheetByName(TL.CUST).getRange('H2:H3000');
   sh.getRange('A3:A' + last).setDataValidation(TL_dvDate_());
   sh.getRange('C3:C' + last).setDataValidation(TL_dv_(people, true, true, '選自己的名字。'));
   sh.getRange('D3:D' + last).setDataValidation(TL_dv_(lists.csTypes, true, false, '採購／報價／詢價／詢品／其他'));
@@ -617,8 +850,9 @@ function TL_setupWeek_(ss) {
 function TL_setupTriggers_(ss) {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     var f = t.getHandlerFunction();
-    if (f === 'TL_onEdit' || f === 'TL_remind') ScriptApp.deleteTrigger(t);
+    if (f === 'TL_onEdit' || f === 'TL_remind' || f === 'TL_syncCustomers') ScriptApp.deleteTrigger(t);
   });
+  ScriptApp.newTrigger('TL_syncCustomers').timeBased().everyHours(1).create();
   ScriptApp.newTrigger('TL_onEdit').forSpreadsheet(ss).onEdit().create();
   ScriptApp.newTrigger('TL_remind').timeBased().atHour(16).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
   ScriptApp.newTrigger('TL_remind').timeBased().atHour(0).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
