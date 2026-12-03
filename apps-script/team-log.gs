@@ -19,6 +19,9 @@
 // 公開版保持空白（信箱只放在私人版本或試算表裡）。
 var TL_EXTRA_PEOPLE = [];
 
+// 「記錄小幫手」（ChatGPT）寫入用的密碼。公開版留空：改用指令碼屬性 TL_API_KEY（執行 TL_makeApiKey 產生）。
+var TL_API_KEY = '';
+
 // 要先放進「客戶名單」的客戶（理貨表格看不到的，例如醫院）：[客戶名稱, 手動設定, 備註]。公開版保持空白。
 var TL_EXTRA_CUSTOMERS = [];
 
@@ -900,6 +903,181 @@ function TL_setupTriggers_(ss) {
   ScriptApp.newTrigger('TL_onEdit').forSpreadsheet(ss).onEdit().create();
   ScriptApp.newTrigger('TL_remind').timeBased().atHour(16).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
   ScriptApp.newTrigger('TL_remind').timeBased().atHour(0).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+}
+
+/* ================= 記錄小幫手（ChatGPT 自訂 GPT）收件口 =================
+ * ChatGPT 只是「一支筆」：行政在 ChatGPT 講事情 → AI 整理、跟客戶名單對好、本人確認 →
+ * 呼叫這裡寫進疏失表或客服交接表的下一列。資料只存在試算表。
+ * 部署：部署 → 新增部署 → 網頁應用程式（執行身分：我；誰可以存取：所有人）。之後改程式要
+ *      「管理部署作業 → 編輯 → 新版本」，不要新增部署（網址會變，GPT 的設定要跟著改）。
+ * 介面：
+ *   GET  ?action=info&key=…   → {ok, customers:[{name,status}], errTypes, csTypes}
+ *   POST {key, table:'疏失'|'客服', date?, customer, type, what, openaiFileIdRefs?}
+ *        → {ok, table, row, link, photos}
+ * 照片：GPT 附上的檔案（openaiFileIdRefs 的 download_link）存到「疏失表照片（記錄小幫手）」資料夾，
+ *      表格那格放「📷 照片」連結（點開是原尺寸）。資料夾分享給試算表的編輯者（只能看）。
+ */
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  if (!TL_apiKeyOk_(p.key)) return TL_json_({ ok: false, error: '密碼不對' });
+  var ss = SpreadsheetApp.openById(TL.SS_ID);
+  if ((p.action || 'info') === 'info') return TL_json_(TL_apiInfo_(ss));
+  return TL_json_({ ok: false, error: '不認得的 action' });
+}
+
+function doPost(e) {
+  var body = {};
+  try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (x) { body = {}; }
+  var p = (e && e.parameter) || {};
+  if (!TL_apiKeyOk_(body.key || p.key)) return TL_json_({ ok: false, error: '密碼不對' });
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return TL_json_({ ok: false, error: '試算表忙碌中，請再送一次' });
+  try {
+    return TL_json_(TL_apiAdd_(SpreadsheetApp.openById(TL.SS_ID), body));
+  } catch (err) {
+    console.error(err);
+    return TL_json_({ ok: false, error: String(err && err.message || err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 產生寫入密碼（存在指令碼屬性，記錄裡會顯示一次，貼到 GPT 的設定）
+function TL_makeApiKey() {
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('TL_API_KEY');
+  if (!key) {
+    key = Utilities.getUuid().replace(/-/g, '');
+    props.setProperty('TL_API_KEY', key);
+  }
+  Logger.log('記錄小幫手密碼：' + key);
+}
+
+function TL_apiKeyOk_(k) {
+  var key = TL_API_KEY || PropertiesService.getScriptProperties().getProperty('TL_API_KEY');
+  return !!key && String(k || '') === key;
+}
+
+function TL_json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function TL_listCol_(ss, col) {
+  var sh = ss.getSheetByName(TL.LISTS);
+  if (!sh) return [];
+  return sh.getRange(2, col, 59, 1).getValues().map(function (v) { return String(v[0]).trim(); })
+    .filter(function (x) { return x; });
+}
+
+function TL_apiInfo_(ss) {
+  var cust = [];
+  var sh = ss.getSheetByName(TL.CUST);
+  if (sh && sh.getLastRow() >= 2) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (v) {
+      var n = String(v[0]).trim();
+      if (n) cust.push({ name: n, status: String(v[1] || '') });
+    });
+  }
+  return { ok: true, customers: cust, errTypes: TL_listCol_(ss, 1), csTypes: TL_listCol_(ss, 4) };
+}
+
+function TL_apiAdd_(ss, b) {
+  var isErr = /疏失/.test(String(b.table || ''));
+  var isCs = /客服/.test(String(b.table || ''));
+  if (!isErr && !isCs) return { ok: false, error: 'table 要是「疏失」或「客服」' };
+  var what = String(b.what || '').trim();
+  if (!what) return { ok: false, error: '沒有內容（what）' };
+  var customer = String(b.customer || '').trim();
+  var date = /^\d{4}[\/-]\d{1,2}[\/-]\d{1,2}$/.test(String(b.date || '')) ? String(b.date).replace(/-/g, '/') : TL_today_();
+  var types = TL_listCol_(ss, isErr ? 1 : 4);
+  var type = types.indexOf(String(b.type || '').trim()) >= 0 ? String(b.type).trim() : '';
+
+  var sh = ss.getSheetByName(isErr ? TL.ERR : TL.CS);
+  var n = isErr ? TL_ERR_COLS.length : TL_CS_COLS.length;
+  var row = TL_firstEmptyRow_(sh, n, isErr);
+  var photos = TL_savePhotos_(ss, b.openaiFileIdRefs, date, customer);
+
+  if (isErr) {
+    // A 日期、C 發生什麼事、D 圖片、E 客戶、F 疏失類型
+    sh.getRange(row, 1).setValue(date);
+    sh.getRange(row, 3).setValue(what);
+    sh.getRange(row, 5).setValue(customer);
+    sh.getRange(row, 6).setValue(type);
+    if (photos.length) TL_setPhotoLinks_(sh.getRange(row, 4), photos);
+  } else {
+    // A 日期、D 類型、E 客戶、F 客人要什麼、G 圖片／附件（C 登記的客服不填：使用者 2026-12-03 說不需要）
+    sh.getRange(row, 1).setValue(date);
+    sh.getRange(row, 4).setValue(type);
+    sh.getRange(row, 5).setValue(customer);
+    sh.getRange(row, 6).setValue(what);
+    if (photos.length) TL_setPhotoLinks_(sh.getRange(row, 7), photos);
+  }
+  SpreadsheetApp.flush();
+  var link = 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + sh.getSheetId() + '&range=A' + row;
+  return { ok: true, table: isErr ? '疏失記錄表格' : '客服交接記錄表格', row: row, link: link, photos: photos.length,
+    typeIgnored: !!(b.type && !type) };
+}
+
+// 第一個「輸入欄都空白」的列
+function TL_firstEmptyRow_(sh, n, isErr) {
+  var last = Math.max(sh.getLastRow(), TL.FIRST);
+  var vals = sh.getRange(TL.FIRST, 1, last - TL.FIRST + 1, n).getValues();
+  var cols = isErr ? [0, 2, 3, 4, 5, 6] : [0, 2, 3, 4, 5, 6, 7];
+  for (var i = 0; i < vals.length; i++) {
+    var empty = cols.every(function (c) { return vals[i][c] === ''; });
+    if (empty) return TL.FIRST + i;
+  }
+  if (last >= sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 100);
+  return last + 1;
+}
+
+// 存照片：回傳 [{name, url}]
+function TL_savePhotos_(ss, refs, date, customer) {
+  if (!refs || !refs.length) return [];
+  var folder = TL_photoFolder_(ss);
+  var out = [];
+  refs.slice(0, 10).forEach(function (ref, i) {
+    try {
+      var url = ref && (ref.download_link || ref.downloadLink || ref.url);
+      if (!url) return;
+      var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+      if (res.getResponseCode() !== 200) { console.warn('照片下載失敗 ' + res.getResponseCode()); return; }
+      var name = String(date).replace(/\//g, '') + '_' + (customer || '未填客戶') + '_' + (i + 1) +
+        (String(ref.name || '').match(/\.[A-Za-z0-9]{2,5}$/) || ['.jpg'])[0];
+      var file = folder.createFile(res.getBlob().setName(name));
+      out.push({ name: name, url: file.getUrl() });
+    } catch (x) { console.warn('照片存不了：' + x); }
+  });
+  return out;
+}
+
+function TL_photoFolder_(ss) {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('TL_PHOTO_FOLDER'), folder = null;
+  if (id) { try { folder = DriveApp.getFolderById(id); } catch (x) { folder = null; } }
+  if (!folder) {
+    folder = DriveApp.createFolder('疏失表照片（記錄小幫手）');
+    props.setProperty('TL_PHOTO_FOLDER', folder.getId());
+  }
+  // 試算表的編輯者都能看照片（每次補一下新加入的人）
+  try {
+    var have = {};
+    folder.getViewers().concat(folder.getEditors()).forEach(function (u) { have[u.getEmail()] = true; });
+    var me = Session.getEffectiveUser().getEmail();
+    ss.getEditors().forEach(function (u) {
+      var m = u.getEmail();
+      if (m && m !== me && !have[m]) folder.addViewer(m);
+    });
+  } catch (x) { console.warn('照片資料夾分享沒成功：' + x); }
+  return folder;
+}
+
+function TL_setPhotoLinks_(range, photos) {
+  var parts = photos.map(function (p, i) { return photos.length === 1 ? '📷 看照片' : '📷 照片' + (i + 1); });
+  var text = parts.join('  ');
+  var b = SpreadsheetApp.newRichTextValue().setText(text), pos = 0;
+  parts.forEach(function (t, i) { b.setLinkUrl(pos, pos + t.length, photos[i].url); pos += t.length + 2; });
+  range.setRichTextValue(b.build());
 }
 
 /* ================= 小工具 ================= */
