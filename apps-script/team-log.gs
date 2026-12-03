@@ -14,7 +14,7 @@
  * 人員的信箱填在試算表「人員名單」分頁（試算表本身是私人的）。
  */
 
-// 第一次建立「人員名單」時要多加的人：[姓名, 部門, 信箱]。公開版保持空白。
+// 第一次建立「人員名單」時要多加的人或要補的信箱：[姓名, 部門, 信箱]。公開版保持空白。
 var TL_EXTRA_PEOPLE = [];
 
 var TL = {
@@ -331,7 +331,15 @@ function TL_setupPeople_(ss) {
     });
   }
   TL_EXTRA_PEOPLE.forEach(function (p) {
-    if (!p[0] || names[p[0]]) return;
+    if (!p[0]) return;
+    if (names[p[0]]) { // 已經在名單裡：只補空白的部門、信箱
+      rows.forEach(function (r) {
+        if (r[0] !== p[0]) return;
+        if (!r[1] && p[1]) r[1] = p[1];
+        if (!r[2] && p[2]) r[2] = p[2];
+      });
+      return;
+    }
     names[p[0]] = true;
     rows.push([p[0], p[1] || '', p[2] || '', true, '']);
   });
