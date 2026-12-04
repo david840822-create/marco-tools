@@ -914,7 +914,7 @@
     /* 有配送路線（n車）卻沒分到車次 → 大紅字，不能只是一行小字（2026-11-27：2車整批漏分沒人發現） */
     var missedHtml = missedNotes.length ? '<div style="margin:0 0 8px;background:#fdecea;border:3px solid #c62828;color:#b71c1c;border-radius:8px;padding:10px 12px;font-size:17px;font-weight:700">⚠ 車次沒有分完！<div style="font-size:14px;font-weight:400;margin-top:4px">' + missedNotes.map(esc).join('<br>') + '<br>已經自動重試一次還是失敗，請到後台「車次分配」手動分好，再重新產生出貨單。</div></div>' : '';
     var missedText = missedNotes.length ? '⚠⚠ 車次沒有分完！\n' + missedNotes.join('\n') + '\n請到後台「車次分配」手動分好，再重新產生出貨單。\n\n' : '';
-    // 車次沒分完 → 記到「異常紀錄」（code=alloc-missed）；每天的提醒信（擁有者 19:00／00:30、主任＋客服三 10:00／16:00）會一直列出，直到 N 欄寫了處理結果
+    // 車次沒分完 → 記到「異常紀錄」（code=alloc-missed）；每天的提醒信（只寄客服，10:00／16:00／19:00／00:30）會一直列出，直到 N 欄寫了處理結果
     if (missedNotes.length) logAllocMissed(results);
 
     if (!sections.length) { status(missedText + '沒有可列印的訂單。\n' + warns.join('\n')); if (win) win.close(); this.disabled = false; this.style.opacity = 1; return; }
@@ -1075,7 +1075,8 @@
    * 兩次都沒分完的，回傳 missed，產生出貨單時用大紅字提醒（2026-11-27：兩個批次的 2車 整批漏分、只有一行小字沒人看到）。 */
   /* 好幾個批次一起印時，分配車次一次只做一個批次（同時開好幾個分配頁面比較容易出錯） */
   /* 車次沒分完 → 送一列到「常態 OK 清單」試算表的「異常紀錄」（網路程式 action=log，同一天＋批次只記一次）。
-   * 定時提醒信讀 G 欄 alloc-missed、N 欄空白的列：擁有者 19:00／00:30、主任＋客服三 10:00／16:00，N 欄寫了處理結果就不再提醒。 */
+   * 定時提醒信讀 G 欄 alloc-missed、N 欄空白的列：只寄客服（2026-12-04 起），10:00／16:00／19:00／00:30，N 欄寫了處理結果就不再提醒。
+   * 分配頁面兩次都讀不到時，會先再開一次頁面只讀確認（allocLeft），真的有單沒分到才記；還是讀不到才記「讀不到（錯誤原因）」。 */
   var OK_API = 'https://script.google.com/macros/s/AKfycbxQK0BUWNmiNjh5sbU77y8X0YnerMfF7eakGQMjZJQxwsZBcw0Lh0QTDHjBognWIikpew/exec';
   function logAllocMissed(results) {
     var d = new Date(), day = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
@@ -1098,7 +1099,7 @@
     for (var tryNo = 1; tryNo <= 2; tryNo++) {
       var r;
       try { r = await allocOnce(b, pk); }
-      catch (e) { r = { log: ['⚠ 分配車次出錯：' + (e && e.message || e)], changed: false, left: null }; }
+      catch (e) { r = { log: ['⚠ 分配車次出錯：' + (e && e.message || e)], changed: false, left: null, err: (e && e.message) || String(e) }; }
       if (tryNo === 2) r.log = r.log.map(function (s) { return '重試：' + s; });
       log = log.concat(r.log);
       changed = changed || r.changed;
@@ -1107,8 +1108,25 @@
       if (routed && !routed.length) break;
       if (tryNo === 1) await sleep(1500);
     }
-    var missed = last.left ? last.left.filter(function (x) { return x.n >= 1; }) : [{ route: '?', name: '分配頁面讀不到，請到後台確認' }];
+    /* 兩次都讀不到分配頁面（後台慢、逾時）→ 先再開一次頁面只讀不分配，看是不是真的有單沒分到。
+     * 2026-12-04：11/29、12/1、12/2 三筆「讀不到」被記成車次沒分完，後台其實都分好了，提醒信天天寄（擁有者同意改）。 */
+    var left = last.left, why = last.err || '';
+    if (!left) {
+      log.push('分配頁面讀不到，重新查一次');
+      try { left = await allocLeft(b); } catch (e) { why = (e && e.message) || String(e); left = null; }
+      if (left) changed = true; // 讓 processBatch 重新讀車次
+    }
+    var missed = left ? left.filter(function (x) { return x.n >= 1; }) : [{ route: '?', name: '分配頁面讀不到（' + (why || '原因不明') + '），請到後台確認' }];
     return { log: log, changed: changed, missed: missed.map(function (x) { return { route: x.route, name: x.name }; }) };
+  }
+  /* 只讀：開分配頁面，回傳還沒分配、可以勾的單（讀不到會丟錯誤） */
+  async function allocLeft(b) {
+    var f = await loadFrame(ORIGIN + '/delivery-batch/edit/' + b.id + '?pageType=vehicle', function (d) { return readVehicles(d) ? 1 : 0; }, 60000);
+    try {
+      await showOrders(f.frame.contentDocument);
+      await waitFor(stable(function () { return readUnalloc(f.frame.contentDocument); }, 3), 8000);
+      return (readUnalloc(f.frame.contentDocument) || []).filter(function (r) { return !r.cb.disabled; });
+    } finally { f.frame.remove(); }
   }
 
   /* pk＝自取：{ ids: {訂單ID: 1}（理貨儀表板列為自取的單）, byNote: true（問不到理貨 App 時，照那一列的訂單備註判斷）} */
