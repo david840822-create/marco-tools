@@ -1,0 +1,1106 @@
+/**
+ * 疏失記錄表＋客服交接記錄表（「部門交接-每週待辦事項」試算表）
+ *
+ * 這是一個「獨立」的 Apps Script 專案（script.google.com 新專案），
+ * 不放在試算表裡 LINE 機器人那個專案，免得互相影響。
+ *
+ * 第一次使用：函式選單選 TL_setup → 執行 → 授權。
+ *   會建好：疏失記錄表格、客服交接記錄表格（原本的空白分頁）、每週盤點、
+ *          人員名單、客戶名單、下拉選單設定，並設定「編輯時自動處理」和
+ *          每天 16:00、00:00、08:00 寄提醒信。
+ *   再跑一次 TL_setup 是安全的：只會重設格式／下拉／公式，不會動已經填的資料。
+ *
+ * 這個檔案在 GitHub 是公開的：不要寫入信箱、客戶資料。
+ * 人員的信箱填在試算表「人員名單」分頁（試算表本身是私人的）。
+ */
+
+// 要加進「人員名單」的人或要補的信箱：[姓名, 部門, 信箱, 備註]。
+// 名單裡已經有這個名字 → 只補空白的部門、信箱；姓名留空 → 用信箱比對，沒有就加一列。
+// 公開版保持空白（信箱只放在私人版本或試算表裡）。
+var TL_EXTRA_PEOPLE = [];
+
+// 「記錄小幫手」（ChatGPT）寫入用的密碼。公開版留空：改用指令碼屬性 TL_API_KEY（執行 TL_makeApiKey 產生）。
+var TL_API_KEY = '';
+
+// 要先放進「客戶名單」的客戶（理貨表格看不到的，例如醫院）：[客戶名稱, 手動設定, 備註]。公開版保持空白。
+var TL_EXTRA_CUSTOMERS = [];
+
+var TL = {
+  SS_ID: '1cMlszHzbHvAK_BVps4FC8dahIrsNoK_V2q2qpzcWbAI',
+  ERR: '疏失記錄表格',
+  CS: '客服交接記錄表格',
+  WEEK: '每週盤點',
+  PEOPLE: '人員名單',
+  CUST: '客戶名單',
+  LISTS: '下拉選單設定',
+  LINE_PEOPLE: 'LINE機器人 任務中心-人員對照表',
+  // 不用了、要刪掉的舊分頁（LINE 機器人那一套，使用者 2026-12-03 說刪）
+  OLD_SHEETS: ['LINE機器人 任務中心-訊息紀錄', 'LINE機器人 任務中心-人員對照表', 'LINE機器人 任務中心-待辦看板',
+    '控制面板', '流程適用客戶', '流程模板'],
+  FRONT_TABS: ['任務中心-尚未交辦事項', '疏失記錄表格', '客服交接記錄表格', '每週盤點'], // 排在最前面
+  HIDE_TABS: ['下拉選單設定', '人員名單', '客戶名單'],                                  // 平常不用看的
+  PAUSE_DAYS: 30,     // 客戶超過幾天沒出現在理貨表格 → 暫停
+  BACKFILL_DAYS: 45,  // 第一次同步往回抓幾天的理貨表格
+  // 理貨表格放在共用雲端硬碟「蔬鄉"日常作業"」：當天的在資料夾裡，之後收進「理貨表格N月」子資料夾
+  TALLY_ROOT: '1Qz0ufLQuBCeMcNcDsm2PVYNDyRAZSrmN',
+  ROWS: 1000,      // 資料列準備到第幾列
+  FIRST: 3,        // 第 1 列說明、第 2 列標題、第 3 列開始是資料
+  TZ: 'Asia/Taipei',
+  ERR_TYPES: ['數量錯', '品項錯', '秤重錯', '漏送、少送', '送錯客戶', '價格、報價錯', '品質不良',
+    '延遲送達', '單據或系統登打錯', '採購問題（缺貨、叫錯貨）', '其他'],
+  DEPTS: ['採購', '行政', '生產（理貨）', '物流', '會計', '客服', '業務', '門市', '外部（廠商、客人）', '待確認'],
+  ERR_STAGES: ['處理中', '結案', '退回重做', '不用處理'],
+  CS_TYPES: ['採購', '報價', '詢價', '詢品', '其他'],
+  CS_STAGES: ['處理中', '等客人或廠商回覆', '已完成（已回覆客人）'],
+  CS_DONE: '已完成（已回覆客人）',
+  C_IN: '#cfe2f3',    // 藍：發現的人填
+  C_DO: '#d9ead3',    // 綠：處理的人填
+  C_AUTO: '#eeeeee',  // 灰：自動
+  C_MEET: '#d9d2e9',  // 紫：開會填
+  C_BANNER: '#fff2cc'
+};
+
+// 疏失記錄表格 欄位（順序＝A、B、C…）
+var TL_ERR_COLS = [
+  { h: '日期', w: 95, who: 'in', date: true, note: '打了「發生什麼事」會自動填今天；也可以點兩下自己選日期。' },
+  { h: '進度（自動）', w: 170, who: 'auto', note: '自動顯示，不用填也不要改：\n🔴 還沒人認領\n🟡 某某 處理中\n🔁 某某 退回重做\n🟢 已結案\n⚠️ 結案但沒寫處理紀錄' },
+  { h: '發生什麼事', w: 280, who: 'in', wrap: true, note: '直接寫客訴或疏失內容。\n例：客人來電說少送 2 箱高麗菜。' },
+  { h: '圖片', w: 130, who: 'in', note: '放照片：點這格 →「插入」→「圖片」→「將圖片插入儲存格」。\n也可以貼相片連結。' },
+  { h: '客戶', w: 130, who: 'in', wrap: true, note: '可以打字搜尋；名單裡沒有的客戶直接打名字也可以。' },
+  { h: '疏失類型', w: 120, who: 'in', note: '知道就選；不確定先留空，處理的人再補。' },
+  { h: '認領人', w: 90, who: 'do', note: '要處理這件的人，選自己的名字。\n選了之後進度會變「某某 處理中」。' },
+  { h: '處理階段', w: 100, who: 'do', note: '處理中 → 結案。\n結案前一定要寫好「當下怎麼處理」和「改善做法」，不然會變紅、也不會收起來。\n不用處理的選「不用處理」。\n開會覺得不行就改「退回重做」。' },
+  { h: '為什麼會發生', w: 180, who: 'do', wrap: true, note: '原因。例：裝箱時沒有再點一次箱數。' },
+  { h: '責任部門', w: 110, who: 'do', note: '這件是哪個部門的問題。不確定選「待確認」。' },
+  { h: '責任人', w: 90, who: 'do', note: '誰的問題。不確定選「待確認」，之後再補。' },
+  { h: '當下怎麼處理', w: 200, who: 'do', wrap: true, note: '當下怎麼處理的。例：隔天補送 2 箱、折讓 300 元。' },
+  { h: '改善做法（要調整的流程／規則）', w: 220, who: 'do', wrap: true, note: '以後怎麼避免。例：裝箱後由組長再點一次箱數。\n每週開會會一起看這一欄。' },
+  { h: '結案日期（自動）', w: 95, who: 'auto', date: true, note: '選「結案」後自動填。' },
+  { h: '開會意見', w: 180, who: 'meet', wrap: true, note: '每週開會時填。\n覺得處理不對：寫原因，並把「處理階段」改成「退回重做」。' }
+];
+
+// 客服交接記錄表格 欄位
+var TL_CS_COLS = [
+  { h: '日期', w: 95, who: 'in', date: true, note: '打了「客人要什麼」會自動填今天；也可以點兩下自己選日期。' },
+  { h: '進度（自動）', w: 170, who: 'auto', note: '自動顯示，不用填也不要改：\n🔴 還沒人接\n🟡 某某 處理中\n🔵 某某 等回覆\n🟢 已完成\n⚠️ 完成但沒寫結果' },
+  { h: '登記的客服', w: 90, who: 'in', note: '誰登記的（之後要回覆客人的人）。' },
+  { h: '類型', w: 80, who: 'in', note: '採購／報價／詢價／詢品／其他' },
+  { h: '客戶', w: 130, who: 'in', wrap: true, note: '可以打字搜尋；名單裡沒有的客戶直接打名字也可以。' },
+  { h: '客人要什麼', w: 280, who: 'in', wrap: true, note: '品名、數量、什麼時候要。\n例：牛番茄 20 斤，週五前要報價。' },
+  { h: '圖片／附件', w: 130, who: 'in', note: '放照片：點這格 →「插入」→「圖片」→「將圖片插入儲存格」。\n也可以貼連結。' },
+  { h: '接手人', w: 90, who: 'do', note: '接手處理的人，選自己的名字。\n選了之後進度會變「某某 處理中」。' },
+  { h: '狀態', w: 140, who: 'do', note: '處理中 → 等客人或廠商回覆 → 已完成（已回覆客人）。\n選「已完成」前要先寫「處理結果」。' },
+  { h: '處理結果／回覆內容', w: 240, who: 'do', wrap: true, note: '報了多少、找到什麼貨、怎麼回覆客人。' },
+  { h: '完成日期（自動）', w: 95, who: 'auto', date: true, note: '選「已完成」後自動填。' }
+];
+
+/* ================= 第一次設定（執行這個） ================= */
+
+function TL_setup() {
+  var t0 = Date.now();
+  var ss = SpreadsheetApp.openById(TL.SS_ID);
+  var lists = TL_setupLists_(ss);
+  TL_setupPeople_(ss);
+  TL_mergePeople_(ss);
+  TL_setBlameFormula_(ss);
+  TL_setupCustomers_(ss);
+  TL_setupErr_(ss, lists);
+  TL_setupCs_(ss, lists);
+  TL_setupWeek_(ss);
+  TL_cleanupOnce_(ss);
+  TL_setupTriggers_(ss);
+  SpreadsheetApp.flush();
+  // 客戶名單第一次同步（抓近 45 天的理貨表格）。時間不夠會停在一半，之後每小時自動接著抓。
+  var r = TL_syncCustomers_(ss, t0 + 4.5 * 60 * 1000);
+  Logger.log('完成：三張表、下拉選單、自動處理、每天 16:00／00:00／08:00 提醒信都設定好了。\n' +
+    '客戶名單：看了 ' + r.files + ' 個理貨表格，新增 ' + r.added + ' 家客戶' + (r.more ? '（還沒看完，之後每小時會自動接著做）' : '') + '。');
+}
+
+/* ================= 編輯時自動處理（觸發器） ================= */
+
+function TL_onEdit(e) {
+  try {
+    if (!e || !e.range) return;
+    var range = e.range, sh = range.getSheet(), name = sh.getName();
+    if (name !== TL.ERR && name !== TL.CS) return;
+    // A1 勾選框：顯示全部／只看還沒結案
+    if (range.getRow() === 1 && range.getColumn() === 1) {
+      TL_applyHide_(sh);
+      return;
+    }
+    var r0 = Math.max(range.getRow(), TL.FIRST), r1 = range.getLastRow();
+    if (r1 < r0 || r1 - r0 > 50) return; // 大量貼上就不逐列處理
+    var msgs = [];
+    for (var r = r0; r <= r1; r++) {
+      var m = (name === TL.ERR) ? TL_processErrRow_(sh, r) : TL_processCsRow_(sh, r);
+      if (m) msgs.push(m);
+    }
+    if (msgs.length) {
+      try { e.source.toast(msgs.join('\n'), '記錄表', 6); } catch (x) { /* 沒辦法顯示就算了 */ }
+    }
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function TL_processErrRow_(sh, r) {
+  var n = TL_ERR_COLS.length;
+  var v = sh.getRange(r, 1, 1, n).getValues()[0];
+  var date = v[0], what = v[2], who = v[6], stage = v[7], fix = v[11], improve = v[12], closed = v[13];
+  var msg = '';
+  if (!date && what !== '') sh.getRange(r, 1).setValue(TL_today_());
+  if (who !== '' && stage === '') { sh.getRange(r, 8).setValue('處理中'); stage = '處理中'; }
+  var done = (stage === '結案' && fix !== '' && improve !== '') || stage === '不用處理';
+  if (done) {
+    if (closed === '') sh.getRange(r, 14).setValue(TL_today_());
+    if (!TL_showAll_(sh)) { sh.hideRows(r); msg = '第 ' + r + ' 列已結案，已經收起來了（勾 A1 方格可以看全部）。'; }
+  } else {
+    if (closed !== '') sh.getRange(r, 14).clearContent();
+    if (stage === '結案') msg = '第 ' + r + ' 列：要先寫好「當下怎麼處理」和「改善做法」才算結案。';
+  }
+  return msg;
+}
+
+function TL_processCsRow_(sh, r) {
+  var n = TL_CS_COLS.length;
+  var v = sh.getRange(r, 1, 1, n).getValues()[0];
+  var date = v[0], want = v[5], who = v[7], stage = v[8], result = v[9], doneAt = v[10];
+  var msg = '';
+  if (!date && want !== '') sh.getRange(r, 1).setValue(TL_today_());
+  if (who !== '' && stage === '') { sh.getRange(r, 9).setValue('處理中'); stage = '處理中'; }
+  var done = stage === TL.CS_DONE && result !== '';
+  if (done) {
+    if (doneAt === '') sh.getRange(r, 11).setValue(TL_today_());
+    if (!TL_showAll_(sh)) { sh.hideRows(r); msg = '第 ' + r + ' 列已完成，已經收起來了（勾 A1 方格可以看全部）。'; }
+  } else {
+    if (doneAt !== '') sh.getRange(r, 11).clearContent();
+    if (stage === TL.CS_DONE) msg = '第 ' + r + ' 列：要先寫好「處理結果／回覆內容」才算完成。';
+  }
+  return msg;
+}
+
+function TL_showAll_(sh) {
+  return sh.getRange(1, 1).getValue() === true;
+}
+
+function TL_isClosed_(name, v) {
+  if (name === TL.ERR) return (v[7] === '結案' && v[11] !== '' && v[12] !== '') || v[7] === '不用處理';
+  return v[8] === TL.CS_DONE && v[9] !== '';
+}
+
+// 依 A1 勾選框：打勾＝全部顯示；沒勾＝收起已結案／已完成的列
+function TL_applyHide_(sh) {
+  var name = sh.getName();
+  var n = (name === TL.ERR) ? TL_ERR_COLS.length : TL_CS_COLS.length;
+  var last = sh.getLastRow();
+  if (last < TL.FIRST) return;
+  var count = last - TL.FIRST + 1;
+  sh.showRows(TL.FIRST, count);
+  if (TL_showAll_(sh)) return;
+  var vals = sh.getRange(TL.FIRST, 1, count, n).getValues();
+  var start = -1;
+  for (var i = 0; i <= vals.length; i++) {
+    var closed = i < vals.length && TL_isClosed_(name, vals[i]);
+    if (closed && start < 0) start = i;
+    if (!closed && start >= 0) { sh.hideRows(TL.FIRST + start, i - start); start = -1; }
+  }
+}
+
+/* ================= 每天 16:00、00:00、08:00 提醒信（觸發器） ================= */
+
+function TL_remind() {
+  TL_sendReminder_(false);
+}
+
+// 測試用：只寄給自己（執行的人），沒有待處理也寄
+function TL_testMail() {
+  TL_sendReminder_(true);
+}
+
+function TL_sendReminder_(testOnlyMe) {
+  var ss = SpreadsheetApp.openById(TL.SS_ID);
+  var err = ss.getSheetByName(TL.ERR), cs = ss.getSheetByName(TL.CS);
+  var day = TL_workDay_();
+  var dayKey = Utilities.formatDate(day, TL.TZ, 'yyyy/MM/dd');
+
+  var errRows = TL_rows_(err, TL_ERR_COLS.length);
+  var csRows = TL_rows_(cs, TL_CS_COLS.length);
+
+  var todayNew = [], unclaimed = [], noRecord = [];
+  errRows.forEach(function (v) {
+    if (v[2] === '') return;
+    var closed = TL_isClosed_(TL.ERR, v);
+    var d = (v[0] instanceof Date) ? Utilities.formatDate(v[0], TL.TZ, 'yyyy/MM/dd') : String(v[0]);
+    if (d === dayKey) todayNew.push(v);
+    if (!closed && v[6] === '') unclaimed.push(v);
+    if (v[7] === '結案' && !closed) noRecord.push(v);
+  });
+  var csOpen = csRows.filter(function (v) {
+    return v[5] !== '' && v[7] === '' && !TL_isClosed_(TL.CS, v);
+  });
+
+  if (!testOnlyMe && !todayNew.length && !unclaimed.length && !noRecord.length && !csOpen.length) return;
+
+  var to;
+  if (testOnlyMe) {
+    to = Session.getEffectiveUser().getEmail();
+  } else {
+    to = TL_recipients_(ss).join(',');
+    if (!to) { console.warn('人員名單沒有可寄的信箱'); return; }
+  }
+
+  var md = Utilities.formatDate(day, TL.TZ, 'M/d');
+  var errLine = function (v) {
+    var s = v[2].toString().replace(/\s+/g, ' ');
+    if (s.length > 45) s = s.slice(0, 45) + '…';
+    return (v[5] ? '［' + v[5] + '］' : '') + (v[4] ? v[4] + '：' : '') + s;
+  };
+  var csLine = function (v) {
+    var s = v[5].toString().replace(/\s+/g, ' ');
+    if (s.length > 45) s = s.slice(0, 45) + '…';
+    return (v[3] ? '［' + v[3] + '］' : '') + (v[4] ? v[4] + '：' : '') + s;
+  };
+
+  var sections = [];
+  sections.push({ title: md + ' 登記的疏失：' + todayNew.length + ' 件', items: todayNew.map(errLine) });
+  sections.push({ title: '🔴 疏失還沒人認領：' + unclaimed.length + ' 件（請相關的人到表格選自己名字認領）', items: unclaimed.map(errLine) });
+  if (noRecord.length) sections.push({ title: '⚠️ 按了結案但沒寫處理紀錄：' + noRecord.length + ' 件', items: noRecord.map(errLine) });
+  sections.push({ title: '🔴 客服交接還沒人接：' + csOpen.length + ' 件', items: csOpen.map(csLine) });
+
+  var link = 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + err.getSheetId();
+  var subject = '【記錄表提醒】' + md + ' 疏失 ' + todayNew.length + ' 件｜還沒人認領 ' + unclaimed.length +
+    ' 件｜客服還沒人接 ' + csOpen.length + ' 件' + (testOnlyMe ? '（測試）' : '');
+
+  var text = [], html = [];
+  sections.forEach(function (s) {
+    text.push(s.title);
+    html.push('<p style="margin:14px 0 4px"><b>' + TL_esc_(s.title) + '</b></p>');
+    if (s.items.length) {
+      html.push('<ul style="margin:0">');
+      s.items.forEach(function (it) { text.push('・' + it); html.push('<li>' + TL_esc_(it) + '</li>'); });
+      html.push('</ul>');
+    }
+    text.push('');
+  });
+  text.push('細節請看表格：' + link);
+  html.push('<p style="margin-top:16px">細節請看表格：<a href="' + link + '">部門交接-每週待辦事項</a></p>');
+
+  MailApp.sendEmail({ to: to, subject: subject, body: text.join('\n'), htmlBody: html.join(''), name: '記錄表提醒' });
+}
+
+function TL_recipients_(ss) {
+  var sh = ss.getSheetByName(TL.PEOPLE);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var vals = sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues();
+  var seen = {};
+  return vals.filter(function (v) {
+    var mail = String(v[2]).trim();
+    if (!mail || v[3] !== true || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail) || seen[mail]) return false;
+    seen[mail] = true;
+    return true;
+  }).map(function (v) { return String(v[2]).trim(); });
+}
+
+/* ================= 建表 ================= */
+
+function TL_setupLists_(ss) {
+  var sh = ss.getSheetByName(TL.LISTS) || ss.insertSheet(TL.LISTS);
+  var heads = ['疏失類型（可以加）', '部門（可以加）', '疏失處理階段（不要改）', '客服類型（可以加）', '客服狀態（不要改）', '責任人選單（自動，不用改）'];
+  sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold').setBackground(TL.C_BANNER).setWrap(true);
+  var cols = [TL.ERR_TYPES, TL.DEPTS, TL.ERR_STAGES, TL.CS_TYPES, TL.CS_STAGES];
+  cols.forEach(function (list, i) {
+    var c = i + 1;
+    // 「可以加」的欄位已經有內容就不覆蓋（保留大家加的）；「不要改」的每次重寫
+    var keep = (c === 1 || c === 2 || c === 4) && sh.getRange(2, c).getValue() !== '';
+    if (keep) return;
+    sh.getRange(2, c, 60, 1).clearContent();
+    sh.getRange(2, c, list.length, 1).setValues(list.map(function (x) { return [x]; }));
+  });
+  sh.setColumnWidths(1, 6, 170);
+  sh.setFrozenRows(1);
+  return {
+    types: sh.getRange('A2:A60'),
+    depts: sh.getRange('B2:B60'),
+    errStages: sh.getRange('C2:C20'),
+    csTypes: sh.getRange('D2:D60'),
+    csStages: sh.getRange('E2:E20'),
+    blame: sh.getRange('F2:F200')
+  };
+}
+
+// 責任人選單＝「待確認」＋人員名單（人員名單建好後才設，公式才不會指到不存在的分頁）
+function TL_setBlameFormula_(ss) {
+  ss.getSheetByName(TL.LISTS).getRange('F2').setFormula(
+    "=IFERROR({\"待確認\";FILTER('" + TL.PEOPLE + "'!A2:A,'" + TL.PEOPLE + "'!A2:A<>\"\")},\"待確認\")");
+}
+
+function TL_setupPeople_(ss) {
+  var sh = ss.getSheetByName(TL.PEOPLE);
+  if (sh) return; // 已經有了就不動（裡面是大家維護的名單）
+  sh = ss.insertSheet(TL.PEOPLE);
+  var heads = ['姓名', '部門', '信箱', '收提醒信', '備註'];
+  sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold').setBackground(TL.C_BANNER);
+  sh.getRange('A1').setNote('疏失表、客服交接表的「認領人／接手人／責任人」下拉選單就是這一欄。\n新同事加在最下面；離職的整列刪掉。');
+  sh.getRange('C1').setNote('每天 16:00、00:00、08:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人。');
+
+  var rows = [], names = {};
+  var line = ss.getSheetByName(TL.LINE_PEOPLE);
+  if (line && line.getLastRow() >= 2) {
+    line.getRange(2, 1, line.getLastRow() - 1, 6).getValues().forEach(function (v) {
+      var name = String(v[1]).trim();
+      if (v[0] !== true || !name || names[name]) return;
+      names[name] = true;
+      rows.push([name, TL_mapDept_(v[4]), '', true, '']);
+    });
+  }
+  TL_EXTRA_PEOPLE.forEach(function (p) {
+    if (!p[0]) return;
+    if (names[p[0]]) { // 已經在名單裡：只補空白的部門、信箱
+      rows.forEach(function (r) {
+        if (r[0] !== p[0]) return;
+        if (!r[1] && p[1]) r[1] = p[1];
+        if (!r[2] && p[2]) r[2] = p[2];
+      });
+      return;
+    }
+    names[p[0]] = true;
+    rows.push([p[0], p[1] || '', p[2] || '', true, '']);
+  });
+  if (rows.length) sh.getRange(2, 1, rows.length, 5).setValues(rows);
+  sh.getRange('D2:D200').insertCheckboxes();
+  if (rows.length) sh.getRange(2, 4, rows.length, 1).setValue(true);
+  sh.getRange('B2:B200').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInRange(ss.getSheetByName(TL.LISTS).getRange('B2:B60'), true)
+      .setAllowInvalid(true).build());
+  sh.setColumnWidth(1, 100); sh.setColumnWidth(2, 120); sh.setColumnWidth(3, 240); sh.setColumnWidth(4, 80); sh.setColumnWidth(5, 200);
+  sh.setFrozenRows(1);
+}
+
+function TL_mapDept_(role) {
+  var first = String(role || '').split(/[\/、,，]/)[0].trim();
+  var map = { '理貨': '生產（理貨）', '生產': '生產（理貨）' };
+  if (map[first]) return map[first];
+  return TL.DEPTS.indexOf(first) >= 0 ? first : '';
+}
+
+// 補人員名單（TL_EXTRA_PEOPLE）：已經有的名字只補空白的部門／信箱；只有信箱的用信箱比對
+function TL_mergePeople_(ss) {
+  if (!TL_EXTRA_PEOPLE.length) return;
+  var sh = ss.getSheetByName(TL.PEOPLE);
+  var n = Math.max(sh.getLastRow() - 1, 1);
+  var rows = sh.getRange(2, 1, n, 5).getValues();
+  TL_EXTRA_PEOPLE.forEach(function (p) {
+    var name = String(p[0] || '').trim(), dept = p[1] || '', mail = String(p[2] || '').trim(), note = p[3] || '';
+    var hit = -1;
+    for (var i = 0; i < rows.length; i++) {
+      var rn = String(rows[i][0]).trim(), rm = String(rows[i][2]).trim();
+      if ((name && rn === name) || (mail && rm.toLowerCase() === mail.toLowerCase())) { hit = i; break; }
+    }
+    if (hit < 0) {
+      for (var j = 0; j < rows.length; j++) if (rows[j][0] === '' && rows[j][2] === '') { hit = j; break; }
+      if (hit < 0) { rows.push(['', '', '', false, '']); hit = rows.length - 1; }
+      rows[hit] = [name, dept, mail, true, note];
+      return;
+    }
+    var r = rows[hit];
+    if (!r[0] && name) r[0] = name;
+    if (!r[1] && dept) r[1] = dept;
+    if (!r[2] && mail) r[2] = mail;
+    if (!r[4] && note) r[4] = note;
+  });
+  // 整理舊備註：已經對到名字的「還不確定…」、已經有信箱的「信箱還沒拿到…」
+  rows.forEach(function (r) {
+    var nt = String(r[4] || '');
+    if (r[0] && nt.indexOf('還不確定是名單上哪一位') >= 0) r[4] = nt.split('：')[0];
+    if (r[2] && nt.indexOf('信箱還沒拿到') === 0) r[4] = '';
+  });
+  sh.getRange(2, 1, rows.length, 5).setValues(rows);
+  sh.getRange(2, 4, rows.length, 1).insertCheckboxes();
+}
+
+/* ================= 客戶名單（自動跟著理貨表格更新） =================
+ * 來源：每一批的「…理貨表格_yy/MM/dd …」試算表（馬可的訂單匯出），「客戶簡稱」欄。
+ *   新客戶 → 自動加一列；每次叫貨更新「最後叫貨日」。
+ *   超過 PAUSE_DAYS 天沒叫貨 → 狀態變「暫停」，不出現在下拉選單；又叫貨就自動恢復。
+ *   「手動設定」選「停止合作」或「合作中」會蓋過自動判斷（醫院等不經理貨表格的客戶用「合作中」）。
+ * 每小時自動跑一次（TL_syncCustomers），只看上次之後新建的理貨表格。
+ */
+var TL_CUST_HEAD = ['客戶名稱', '狀態（自動）', '最後叫貨日（自動）', '叫貨批次數（自動）', '手動設定', '備註', '', '下拉選單用（自動）'];
+
+function TL_setupCustomers_(ss) {
+  var sh = ss.getSheetByName(TL.CUST) || ss.insertSheet(TL.CUST);
+  // 舊版只有「客戶名稱、備註」兩欄 → 備註搬到 F 欄
+  if (sh.getRange('B1').getValue() === '備註') {
+    var last = Math.max(sh.getLastRow(), 2);
+    var notes = sh.getRange(1, 2, last, 1).getValues();
+    sh.getRange(1, 2, last, 1).clearContent();
+    sh.getRange(1, 6, last, 1).setValues(notes);
+  }
+  sh.getRange(1, 1, 1, TL_CUST_HEAD.length).setValues([TL_CUST_HEAD]).setFontWeight('bold').setBackground(TL.C_BANNER).setWrap(true);
+  var P = TL.PAUSE_DAYS;
+  sh.getRange('B1').setFormula(
+    '={"狀態（自動）";ARRAYFORMULA(IF(A2:A="","",IF(E2:E="停止合作","⛔ 停止合作",IF(E2:E="合作中","合作中",' +
+    'IF(C2:C="","暫停（理貨表格沒看到）",IF(TODAY()-C2:C>' + P + ',"暫停（' + P + '天以上沒叫貨）","合作中"))))))}');
+  sh.getRange('H1').setFormula(
+    '={"下拉選單用（自動）";IFERROR(SORT(FILTER(A2:A,B2:B="合作中"),FILTER(C2:C,B2:B="合作中"),FALSE),"")}');
+  sh.getRange('A1').setNote('客戶名單會自動跟著每一批的理貨表格更新（每小時一次）：\n' +
+    '・新客戶自動加進來\n・超過 ' + P + ' 天沒叫貨自動變「暫停」，不會出現在下拉選單；又叫貨就自動恢復\n' +
+    '理貨表格看不到的客戶（例如醫院）可以自己加在最下面，「手動設定」選「合作中」。');
+  sh.getRange('E1').setNote('留空＝自動判斷。\n停止合作：不再出現在下拉選單。\n合作中：一直出現（醫院等不經理貨表格的客戶）。');
+  sh.getRange('H1').setNote('疏失表、客服交接表的「客戶」下拉選單讀這一欄（合作中的客戶，最近有叫貨的排前面）。不要改。');
+  sh.getRange('E2:E3000').setDataValidation(
+    SpreadsheetApp.newDataValidation().requireValueInList(['合作中', '停止合作'], true).setAllowInvalid(false).build());
+  sh.getRange('C2:C3000').setNumberFormat('yyyy/mm/dd');
+  [200, 170, 110, 90, 90, 260, 20, 200].forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+  sh.setFrozenRows(1);
+
+  // 先放進名單的客戶（理貨表格看不到的）
+  if (TL_EXTRA_CUSTOMERS.length) {
+    var data = TL_custRead_(sh);
+    var add = [];
+    TL_EXTRA_CUSTOMERS.forEach(function (c) {
+      var name = String(c[0] || '').trim();
+      if (!name || data.index[name] !== undefined) return;
+      data.index[name] = -1;
+      add.push(c);
+    });
+    if (add.length) {
+      var r0 = data.rows.length + 2;
+      sh.getRange(r0, 1, add.length, 1).setValues(add.map(function (c) { return [c[0]]; }));
+      sh.getRange(r0, 5, add.length, 2).setValues(add.map(function (c) { return [c[1] || '', c[2] || '']; }));
+    }
+  }
+}
+
+// 觸發器（每小時）
+function TL_syncCustomers() {
+  TL_syncCustomers_(SpreadsheetApp.openById(TL.SS_ID), Date.now() + 4.5 * 60 * 1000);
+}
+
+// 讀客戶名單 A:D；日期一律轉成 'yyyy/MM/dd' 字串比較（避免時區差一天）
+function TL_custRead_(sh) {
+  var last = sh.getLastRow(), tz = sh.getParent().getSpreadsheetTimeZone();
+  var rows = last >= 2 ? sh.getRange(2, 1, last - 1, 4).getValues() : [];
+  rows.forEach(function (r) { if (r[2] instanceof Date) r[2] = Utilities.formatDate(r[2], tz, 'yyyy/MM/dd'); });
+  var end = rows.length;
+  while (end > 0 && rows[end - 1][0] === '') end--;
+  rows = rows.slice(0, end);
+  var index = {};
+  rows.forEach(function (r, i) { var k = String(r[0]).trim(); if (k && index[k] === undefined) index[k] = i; });
+  return { rows: rows, index: index };
+}
+
+function TL_syncCustomers_(ss, deadline) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return { files: 0, added: 0, more: true };
+  try {
+    var props = PropertiesService.getScriptProperties();
+    var cursor = props.getProperty('TL_CUST_CURSOR');
+    var since = cursor ? new Date(cursor) : new Date(Date.now() - TL.BACKFILL_DAYS * 24 * 3600 * 1000);
+    var settle = Date.now() - 30 * 60 * 1000; // 剛建好 30 分鐘內的先不看（可能還在寫入）
+    var files = TL_findBatchFiles_(since, settle);
+
+    var sh = ss.getSheetByName(TL.CUST);
+    var data = TL_custRead_(sh), rows = data.rows, index = data.index;
+    var added = [], done = 0, newCursor = cursor;
+    for (var i = 0; i < files.length; i++) {
+      if (Date.now() > deadline) break;
+      var f2 = files[i];
+      var day = TL_batchDay_(f2.title, f2.created);
+      var names = TL_batchCustomers_(f2.id);
+      if (names === null) { console.warn('讀不到：' + f2.title); }
+      (names || []).forEach(function (name) {
+        var k = index[name];
+        if (k === undefined) {
+          rows.push([name, '', day, 1]);
+          k = index[name] = rows.length - 1;
+          added.push(k);
+        } else {
+          var r = rows[k];
+          if (!r[2] || String(r[2]) < day) r[2] = day;
+          r[3] = (Number(r[3]) || 0) + 1;
+        }
+      });
+      done++;
+      newCursor = f2.created.toISOString();
+    }
+    if (rows.length) {
+      // A 欄（名稱）、C:D 欄（日期、次數）分開寫，B 欄是公式不能蓋
+      sh.getRange(2, 1, rows.length, 1).setValues(rows.map(function (r) { return [r[0]]; }));
+      sh.getRange(2, 3, rows.length, 2).setValues(rows.map(function (r) { return [r[2], r[3]]; }));
+      added.forEach(function (k) {
+        if (sh.getRange(k + 2, 6).getValue() === '') sh.getRange(k + 2, 6).setValue('自動加入（' + TL_fmt_(rows[k][2]) + ' 理貨表格）');
+      });
+    }
+    if (newCursor && newCursor !== cursor) props.setProperty('TL_CUST_CURSOR', newCursor);
+    return { files: done, added: added.length, more: done < files.length };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 找 since 之後建立的理貨表格（依建立時間排序）。
+// 先走資料夾（共用雲端硬碟，不用搜尋語法）；找不到再用搜尋（2026-12-03 第一版用搜尋語法被拒：「下列引數無效：q」）。
+function TL_findBatchFiles_(since, settle) {
+  var files = [], seen = {};
+  var take = function (it) {
+    while (it.hasNext()) {
+      var f = it.next(), title = f.getName();
+      if (!/^\d{1,2}\/\d{1,2}第.+批理貨表格/.test(title) || /測試/.test(title)) continue;
+      var id = f.getId();
+      if (seen[id]) continue;
+      var created = f.getDateCreated();
+      if (created.getTime() > settle || created.getTime() <= since.getTime()) continue;
+      seen[id] = true;
+      files.push({ id: id, title: title, created: created });
+    }
+  };
+  // 要看的月份資料夾（since 的前一個月到今天；12/1、12/2 的表格曾經放在「理貨表格11月」）
+  var months = {}, d = new Date(since.getTime());
+  d.setDate(1);
+  d.setMonth(d.getMonth() - 1);
+  while (d.getTime() <= Date.now()) { months[d.getMonth() + 1] = true; d.setMonth(d.getMonth() + 1); }
+  try {
+    var root = DriveApp.getFolderById(TL.TALLY_ROOT);
+    take(root.getFilesByType(MimeType.GOOGLE_SHEETS));
+    var subs = root.getFolders();
+    while (subs.hasNext()) {
+      var sub = subs.next(), name = sub.getName();
+      if (!/理貨表格/.test(name)) continue;
+      var m = name.match(/(\d{1,2})月/);
+      if (m && !months[Number(m[1])]) continue;
+      take(sub.getFilesByType(MimeType.GOOGLE_SHEETS));
+    }
+  } catch (e) {
+    console.warn('理貨表格資料夾讀不到：' + e);
+  }
+  if (!files.length) {
+    var queries = ["title contains '理貨表格' and trashed = false", "name contains '理貨表格' and trashed = false"];
+    for (var i = 0; i < queries.length && !files.length; i++) {
+      try { take(DriveApp.searchFiles(queries[i])); } catch (e2) { console.warn('搜尋不行：' + queries[i] + '：' + e2); }
+    }
+  }
+  files.sort(function (a, b) { return a.created - b.created; });
+  return files;
+}
+
+// 批次日期（字串 yyyy/MM/dd）：檔名「…理貨表格_26/12/02 22:40:29」→ 2026/12/02；沒有就用建立日期
+function TL_batchDay_(title, created) {
+  var m = String(title).match(/_(\d{2})\/(\d{2})\/(\d{2})/);
+  return m ? '20' + m[1] + '/' + m[2] + '/' + m[3] : Utilities.formatDate(created, TL.TZ, 'yyyy/MM/dd');
+}
+
+// 讀一個理貨表格裡的客戶簡稱（輸入表格；沒有就用總覽）
+function TL_batchCustomers_(id) {
+  try {
+    var ss = SpreadsheetApp.openById(id);
+    var sh = ss.getSheetByName('輸入表格') || ss.getSheetByName('總覽');
+    if (!sh || sh.getLastRow() < 2) return [];
+    var head = sh.getRange(1, 1, 1, sh.getLastColumn()).getValues()[0];
+    var c = head.indexOf('客戶簡稱');
+    if (c < 0) return [];
+    var vals = sh.getRange(2, c + 1, sh.getLastRow() - 1, 1).getValues();
+    var seen = {}, out = [];
+    vals.forEach(function (v) {
+      var s = typeof v[0] === 'string' ? v[0].replace(/\s+/g, ' ').trim() : '';
+      if (!s || s.charAt(0) === '#' || seen[s]) return;
+      seen[s] = true; out.push(s);
+    });
+    return out;
+  } catch (e) {
+    return null;
+  }
+}
+
+function TL_fmt_(d) {
+  return String(d || '').slice(5);
+}
+
+/* ================= 整理分頁（只做一次） ================= */
+
+// 刪掉不用的舊分頁（LINE 機器人那一套）、把平常不用看的分頁藏起來、主要分頁排前面
+function TL_cleanupOnce_(ss) {
+  var props = PropertiesService.getScriptProperties();
+  if (props.getProperty('TL_CLEANUP_V1')) return;
+  TL.OLD_SHEETS.forEach(function (n) {
+    var sh = ss.getSheetByName(n);
+    if (sh) { try { ss.deleteSheet(sh); } catch (x) { console.warn('刪不掉 ' + n + '：' + x); } }
+  });
+  TL_arrangeTabs_(ss);
+  props.setProperty('TL_CLEANUP_V1', new Date().toISOString());
+}
+
+function TL_arrangeTabs_(ss) {
+  try {
+    TL.FRONT_TABS.forEach(function (n, i) {
+      var sh = ss.getSheetByName(n);
+      if (!sh) return;
+      ss.setActiveSheet(sh);
+      ss.moveActiveSheet(i + 1);
+    });
+    TL.HIDE_TABS.forEach(function (n) {
+      var sh = ss.getSheetByName(n);
+      if (!sh) return;
+      ss.setActiveSheet(sh);
+      ss.moveActiveSheet(ss.getSheets().length);
+      sh.hideSheet();
+    });
+    var first = ss.getSheetByName(TL.ERR);
+    if (first) ss.setActiveSheet(first);
+  } catch (x) { console.warn('分頁排序沒成功：' + x); }
+}
+
+function TL_prepareLogSheet_(ss, name, cols, banner) {
+  var sh = ss.getSheetByName(name) || ss.insertSheet(name);
+  var a2 = sh.getRange('A2').getValue();
+  if (a2 !== '' && a2 !== cols[0].h) throw new Error('「' + name + '」第 2 列已經有別的內容，為了不蓋掉資料，先停下來。');
+  var n = cols.length;
+  if (sh.getMaxRows() < TL.ROWS) sh.insertRowsAfter(sh.getMaxRows(), TL.ROWS - sh.getMaxRows());
+  if (sh.getMaxColumns() < n) sh.insertColumnsAfter(sh.getMaxColumns(), n - sh.getMaxColumns());
+  if (sh.getMaxColumns() > n) {
+    var extra = sh.getRange(1, n + 1, sh.getMaxRows(), sh.getMaxColumns() - n).getValues();
+    var empty = extra.every(function (row) { return row.every(function (x) { return x === ''; }); });
+    if (empty) sh.deleteColumns(n + 1, sh.getMaxColumns() - n); // 多出來的空白欄才刪
+  }
+
+  // 第 1 列：A1 勾選框＋說明
+  var top = sh.getRange(1, 2, 1, n - 1);
+  top.breakApart();
+  top.merge().setValue(banner).setWrap(true).setVerticalAlignment('middle').setBackground(TL.C_BANNER).setFontSize(11);
+  sh.getRange('A1').insertCheckboxes().setBackground(TL.C_BANNER).setHorizontalAlignment('center')
+    .setNote('打勾＝顯示全部（包含已結案的）\n取消勾＝只看還沒處理完的');
+  sh.setRowHeight(1, 100);
+
+  // 第 2 列：標題
+  var colors = { 'in': TL.C_IN, 'do': TL.C_DO, 'auto': TL.C_AUTO, 'meet': TL.C_MEET };
+  cols.forEach(function (c, i) {
+    var cell = sh.getRange(2, i + 1);
+    if (i !== 1) cell.setValue(c.h); // B2 是公式
+    cell.setBackground(colors[c.who]).setNote(c.note || '');
+    sh.setColumnWidth(i + 1, c.w);
+    var body = sh.getRange(TL.FIRST, i + 1, TL.ROWS - TL.FIRST + 1, 1);
+    body.setWrap(!!c.wrap);
+    if (c.date) body.setNumberFormat('yyyy/mm/dd');
+  });
+  sh.getRange(2, 1, 1, n).setFontWeight('bold').setWrap(true).setVerticalAlignment('middle').setHorizontalAlignment('center');
+  sh.setRowHeight(2, 44);
+  sh.getRange(TL.FIRST, 1, TL.ROWS - TL.FIRST + 1, n).setVerticalAlignment('top');
+  sh.setFrozenRows(2);
+  sh.setFrozenColumns(0);
+
+  // 自動欄加「警告」保護（可以改，但會先跳提醒）
+  sh.getProtections(SpreadsheetApp.ProtectionType.RANGE).forEach(function (p) {
+    if (String(p.getDescription()).indexOf('記錄表自動欄') === 0) p.remove();
+  });
+  cols.forEach(function (c, i) {
+    if (c.who !== 'auto') return;
+    sh.getRange(2, i + 1, TL.ROWS - 1, 1).protect().setDescription('記錄表自動欄：' + c.h).setWarningOnly(true);
+  });
+  return sh;
+}
+
+function TL_dv_(range, showDropdown, allowInvalid, help) {
+  return SpreadsheetApp.newDataValidation().requireValueInRange(range, showDropdown)
+    .setAllowInvalid(allowInvalid).setHelpText(help).build();
+}
+
+function TL_dvDate_() {
+  return SpreadsheetApp.newDataValidation().requireDate().setAllowInvalid(false)
+    .setHelpText('請填日期，例如 2026/12/03；點兩下可以選日期。').build();
+}
+
+function TL_setColor_(sh, n, rules) {
+  var range = sh.getRange(TL.FIRST, 1, TL.ROWS - TL.FIRST + 1, n);
+  var out = rules.map(function (r) {
+    var b = SpreadsheetApp.newConditionalFormatRule()
+      .whenFormulaSatisfied('=REGEXMATCH($B' + TL.FIRST + ',"' + r[0] + '")')
+      .setBackground(r[1]);
+    if (r[2]) b.setFontColor(r[2]);
+    return b.setRanges([range]).build();
+  });
+  sh.setConditionalFormatRules(out);
+}
+
+function TL_setupErr_(ss, lists) {
+  var banner =
+    '⬅️ 勾左邊方格＝顯示全部（含已結案）；取消勾＝只看還沒處理完的。\n' +
+    '【發現問題的人】往下找第一個空白列，填藍色欄：發生什麼事、圖片、客戶（日期會自動填；類型知道就選，不知道留空）。\n' +
+    '【處理的人】在「認領人」選自己名字 → 寫原因、責任部門、當下怎麼處理、改善做法 → 「處理階段」選「結案」，這列會自動收起來。\n' +
+    '灰色欄自動產生，不用填。紫色欄開會時填。滑鼠移到標題上可以看填寫範例。';
+  var sh = TL_prepareLogSheet_(ss, TL.ERR, TL_ERR_COLS, banner);
+  var last = TL.ROWS;
+  sh.getRange('B2').setFormula(
+    '={"進度（自動）";ARRAYFORMULA(IF((A3:A="")*(C3:C=""),"",' +
+    'IF(H3:H="不用處理","⚪ 不用處理",' +
+    'IF(H3:H="結案",IF((L3:L="")+(M3:M=""),"⚠️ 結案但沒寫處理紀錄","🟢 已結案（"&G3:G&"）"),' +
+    'IF(G3:G="","🔴 還沒人認領",' +
+    'IF(H3:H="退回重做","🔁 "&G3:G&" 退回重做","🟡 "&G3:G&" 處理中"))))))}');
+
+  var people = ss.getSheetByName(TL.PEOPLE).getRange('A2:A200');
+  var cust = ss.getSheetByName(TL.CUST).getRange('H2:H3000');
+  sh.getRange('A3:A' + last).setDataValidation(TL_dvDate_());
+  sh.getRange('E3:E' + last).setDataValidation(TL_dv_(cust, true, true, '可以打字搜尋；沒有的客戶直接打名字。'));
+  sh.getRange('F3:F' + last).setDataValidation(TL_dv_(lists.types, true, false, '請從選單選；要新類型請加到「下拉選單設定」分頁。'));
+  sh.getRange('G3:G' + last).setDataValidation(TL_dv_(people, true, true, '選自己的名字。'));
+  sh.getRange('H3:H' + last).setDataValidation(TL_dv_(lists.errStages, true, false, '處理中／結案／退回重做／不用處理'));
+  sh.getRange('J3:J' + last).setDataValidation(TL_dv_(lists.depts, true, false, '請從選單選；不確定選「待確認」。'));
+  sh.getRange('K3:K' + last).setDataValidation(TL_dv_(lists.blame, true, true, '不確定選「待確認」。'));
+
+  TL_setColor_(sh, TL_ERR_COLS.length, [
+    ['沒寫', '#ea9999'],
+    ['還沒人認領', '#f4cccc'],
+    ['退回重做', '#fce5cd'],
+    ['處理中', '#fff2cc'],
+    ['已結案|不用處理', '#f3f3f3', '#999999']
+  ]);
+  TL_applyHide_(sh);
+}
+
+function TL_setupCs_(ss, lists) {
+  var banner =
+    '⬅️ 勾左邊方格＝顯示全部（含已完成）；取消勾＝只看還沒處理完的。\n' +
+    '【客服】遇到採購、報價、詢價、詢品：往下找第一個空白列，填藍色欄：登記的客服、類型、客戶、客人要什麼、圖片（日期會自動填）。\n' +
+    '【接手的人】在「接手人」選自己名字 → 處理完寫「處理結果／回覆內容」→「狀態」選「已完成（已回覆客人）」，這列會自動收起來。\n' +
+    '灰色欄自動產生，不用填。滑鼠移到標題上可以看填寫範例。';
+  var sh = TL_prepareLogSheet_(ss, TL.CS, TL_CS_COLS, banner);
+  var last = TL.ROWS;
+  sh.getRange('B2').setFormula(
+    '={"進度（自動）";ARRAYFORMULA(IF((A3:A="")*(F3:F=""),"",' +
+    'IF(I3:I="' + TL.CS_DONE + '",IF(J3:J="","⚠️ 完成但沒寫結果","🟢 已完成（"&H3:H&"）"),' +
+    'IF(H3:H="","🔴 還沒人接",' +
+    'IF(I3:I="等客人或廠商回覆","🔵 "&H3:H&" 等回覆","🟡 "&H3:H&" 處理中")))))}');
+
+  var people = ss.getSheetByName(TL.PEOPLE).getRange('A2:A200');
+  var cust = ss.getSheetByName(TL.CUST).getRange('H2:H3000');
+  sh.getRange('A3:A' + last).setDataValidation(TL_dvDate_());
+  sh.getRange('C3:C' + last).setDataValidation(TL_dv_(people, true, true, '選自己的名字。'));
+  sh.getRange('D3:D' + last).setDataValidation(TL_dv_(lists.csTypes, true, false, '採購／報價／詢價／詢品／其他'));
+  sh.getRange('E3:E' + last).setDataValidation(TL_dv_(cust, true, true, '可以打字搜尋；沒有的客戶直接打名字。'));
+  sh.getRange('H3:H' + last).setDataValidation(TL_dv_(people, true, true, '選自己的名字。'));
+  sh.getRange('I3:I' + last).setDataValidation(TL_dv_(lists.csStages, true, false, '處理中／等客人或廠商回覆／已完成（已回覆客人）'));
+
+  TL_setColor_(sh, TL_CS_COLS.length, [
+    ['沒寫', '#ea9999'],
+    ['還沒人接', '#f4cccc'],
+    ['等回覆', '#cfe2f3'],
+    ['處理中', '#fff2cc'],
+    ['已完成', '#f3f3f3', '#999999']
+  ]);
+  TL_applyHide_(sh);
+}
+
+function TL_setupWeek_(ss) {
+  var sh = ss.getSheetByName(TL.WEEK);
+  var title = '每週盤點（全部自動產生，不用填）';
+  if (sh) {
+    var a1 = sh.getRange('A1').getValue();
+    if (a1 !== '' && a1 !== title) throw new Error('已經有一個叫「' + TL.WEEK + '」的分頁而且有別的內容，先停下來。');
+    sh.clear();
+    sh.clearConditionalFormatRules();
+  } else {
+    var cs = ss.getSheetByName(TL.CS);
+    sh = ss.insertSheet(TL.WEEK, cs ? cs.getIndex() : ss.getNumSheets());
+  }
+  if (sh.getMaxRows() < 200) sh.insertRowsAfter(sh.getMaxRows(), 200 - sh.getMaxRows());
+
+  var E = "'" + TL.ERR + "'!", C = "'" + TL.CS + "'!";
+  var widths = [95, 160, 260, 220, 220, 120, 110, 110];
+  widths.forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
+
+  sh.getRange('A1').setValue(title).setFontSize(16).setFontWeight('bold');
+  sh.getRange('A2').setValue('從這天起算：').setFontWeight('bold').setHorizontalAlignment('right');
+  sh.getRange('B2').setFormula('=TODAY()-6').setNumberFormat('yyyy/mm/dd').setBackground(TL.C_BANNER).setFontWeight('bold')
+    .setNote('預設是最近 7 天。想看別的區間（例如上週一），直接在這格打日期；要恢復就打 =TODAY()-6');
+  sh.getRange('C2').setValue('← 預設最近 7 天，可以直接改這格日期');
+
+  // 數字
+  var heads = ['新登記疏失', '已結案', '還沒結案（全部）', '還沒人認領', '結案但沒寫紀錄', '客服新登記', '客服還沒人接', '客服已完成'];
+  var nums = [
+    '=COUNTIFS(' + E + 'A3:A,">="&$B$2,' + E + 'C3:C,"<>")',
+    '=COUNTIFS(' + E + 'N3:N,">="&$B$2)',
+    '=COUNTIF(' + E + 'C3:C,"<>")-COUNTIF(' + E + 'B3:B,"*已結案*")-COUNTIF(' + E + 'B3:B,"*不用處理*")',
+    '=COUNTIF(' + E + 'B3:B,"*還沒人認領*")',
+    '=COUNTIF(' + E + 'B3:B,"*沒寫*")',
+    '=COUNTIFS(' + C + 'A3:A,">="&$B$2,' + C + 'F3:F,"<>")',
+    '=COUNTIF(' + C + 'B3:B,"*還沒人接*")',
+    '=COUNTIFS(' + C + 'K3:K,">="&$B$2)'
+  ];
+  sh.getRange(4, 1, 1, 8).setValues([heads]).setFontWeight('bold').setBackground(TL.C_AUTO).setWrap(true)
+    .setHorizontalAlignment('center').setVerticalAlignment('middle');
+  sh.getRange(5, 1, 1, 8).setFormulas([nums]).setFontSize(18).setFontWeight('bold').setHorizontalAlignment('center');
+
+  var block = function (row, titleText, headers, formula, dateCols, dayCol, rowsReserved) {
+    sh.getRange(row, 1).setValue(titleText).setFontWeight('bold').setFontSize(12);
+    sh.getRange(row, 1, 1, 8).setBackground('#d0e0e3');
+    sh.getRange(row + 1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground(TL.C_AUTO);
+    sh.getRange(row + 2, 1).setFormula(formula);
+    var body = sh.getRange(row + 2, 1, rowsReserved, headers.length);
+    body.setWrap(true).setVerticalAlignment('top');
+    (dateCols || []).forEach(function (c) { sh.getRange(row + 2, c, rowsReserved, 1).setNumberFormat('yyyy/mm/dd'); });
+    if (dayCol) sh.getRange(row + 2, dayCol, rowsReserved, 1).setNumberFormat('0" 天"');
+  };
+
+  // ① 這段期間發生了哪些問題
+  block(7, '① 這段期間發生了哪些問題（新的在上面）',
+    ['日期', '進度', '發生什麼事', '客戶', '類型', '責任部門'],
+    '=IFERROR(ARRAY_CONSTRAIN(SORT(FILTER({' + E + 'A3:A,' + E + 'B3:B,' + E + 'C3:C,' + E + 'E3:E,' + E + 'F3:F,' + E + 'J3:J},' +
+    E + 'A3:A>=$B$2,' + E + 'C3:C<>""),1,FALSE),30,6),"（這段期間沒有新的疏失）")',
+    [1], 0, 30);
+
+  // ② 這段期間結案的
+  block(40, '② 這段期間結案的：看處理得對不對、改善做法要不要調整（不對就回原表把「處理階段」改成「退回重做」，在「開會意見」寫原因）',
+    ['結案日期', '認領人', '發生什麼事', '當下怎麼處理', '改善做法', '責任部門', '類型'],
+    '=IFERROR(ARRAY_CONSTRAIN(SORT(FILTER({' + E + 'N3:N,' + E + 'G3:G,' + E + 'C3:C,' + E + 'L3:L,' + E + 'M3:M,' + E + 'J3:J,' + E + 'F3:F},' +
+    E + 'N3:N>=$B$2,' + E + 'H3:H="結案"),1,FALSE),30,7),"（這段期間沒有結案的）")',
+    [1], 0, 30);
+
+  // ③ 還卡著的
+  block(73, '③ 還卡著的疏失（還沒結案，最久的在上面）',
+    ['登記日期', '進度', '發生什麼事', '客戶', '已經幾天', '類型'],
+    '=ARRAYFORMULA(IFERROR(ARRAY_CONSTRAIN(SORT(FILTER({' + E + 'A3:A,' + E + 'B3:B,' + E + 'C3:C,' + E + 'E3:E,TODAY()-' + E + 'A3:A,' + E + 'F3:F},' +
+    E + 'C3:C<>"",NOT(REGEXMATCH(' + E + 'B3:B,"已結案|不用處理"))),1,TRUE),30,6),"（目前沒有卡著的）"))',
+    [1], 5, 30);
+
+  // ④ 統計
+  var r4 = 106;
+  sh.getRange(r4, 1).setValue('④ 統計：哪種錯最多、哪個部門最多').setFontWeight('bold').setFontSize(12);
+  sh.getRange(r4, 1, 1, 8).setBackground('#d0e0e3');
+  var q = function (col, label, withDate) {
+    var where = 'Col2 is not null' + (withDate ? " and Col3 >= date '\"&TEXT($B$2,\"yyyy-mm-dd\")&\"'" : '');
+    return '=IFERROR(QUERY({' + E + col + '3:' + col + ',' + E + 'C3:C,' + E + 'A3:A},"select Col1, count(Col2) where ' + where +
+      ' group by Col1 order by count(Col2) desc label Col1 \'' + label + '\', count(Col2) \'件數\'",0),"（沒有資料）")';
+  };
+  sh.getRange(r4 + 1, 3).setValue('這段期間－依類型').setFontWeight('bold');
+  sh.getRange(r4 + 2, 3).setFormula(q('F', '類型', true));
+  sh.getRange(r4 + 1, 5).setValue('這段期間－依責任部門').setFontWeight('bold');
+  sh.getRange(r4 + 2, 5).setFormula(q('J', '責任部門', true));
+  sh.getRange(r4 + 16, 3).setValue('全部累積－依類型').setFontWeight('bold');
+  sh.getRange(r4 + 17, 3).setFormula(q('F', '類型', false));
+  sh.getRange(r4 + 16, 5).setValue('全部累積－依責任部門').setFontWeight('bold');
+  sh.getRange(r4 + 17, 5).setFormula(q('J', '責任部門', false));
+
+  // ⑤ 客服交接還沒處理完
+  block(137, '⑤ 客服交接：還沒處理完的（最久的在上面）',
+    ['日期', '進度', '客人要什麼', '客戶', '已經幾天', '類型'],
+    '=ARRAYFORMULA(IFERROR(ARRAY_CONSTRAIN(SORT(FILTER({' + C + 'A3:A,' + C + 'B3:B,' + C + 'F3:F,' + C + 'E3:E,TODAY()-' + C + 'A3:A,' + C + 'D3:D},' +
+    C + 'F3:F<>"",NOT(REGEXMATCH(' + C + 'B3:B,"已完成"))),1,TRUE),40,6),"（目前沒有）"))',
+    [1], 5, 40);
+
+  sh.setFrozenRows(5);
+  // 整頁只看不改：加警告保護
+  try {
+    sh.getProtections(SpreadsheetApp.ProtectionType.SHEET).forEach(function (p) { p.remove(); });
+    sh.protect().setDescription('每週盤點：自動產生').setWarningOnly(true).setUnprotectedRanges([sh.getRange('B2')]);
+  } catch (x) { console.warn('每週盤點保護沒設成功：' + x); }
+}
+
+function TL_setupTriggers_(ss) {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    var f = t.getHandlerFunction();
+    if (f === 'TL_onEdit' || f === 'TL_remind' || f === 'TL_syncCustomers') ScriptApp.deleteTrigger(t);
+  });
+  ScriptApp.newTrigger('TL_syncCustomers').timeBased().everyHours(1).create();
+  ScriptApp.newTrigger('TL_onEdit').forSpreadsheet(ss).onEdit().create();
+  ScriptApp.newTrigger('TL_remind').timeBased().atHour(16).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+  ScriptApp.newTrigger('TL_remind').timeBased().atHour(0).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+  // 早上 8 點再一封（使用者 2026-12-04 加）。8 點已經算今天，「當天登記」通常是 0，重點是還沒人認領／還沒人接的
+  ScriptApp.newTrigger('TL_remind').timeBased().atHour(8).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+}
+
+/* ================= 記錄小幫手（ChatGPT 自訂 GPT）收件口 =================
+ * ChatGPT 只是「一支筆」：行政在 ChatGPT 講事情 → AI 整理、跟客戶名單對好、本人確認 →
+ * 呼叫這裡寫進疏失表或客服交接表的下一列。資料只存在試算表。
+ * 部署：部署 → 新增部署 → 網頁應用程式（執行身分：我；誰可以存取：所有人）。之後改程式要
+ *      「管理部署作業 → 編輯 → 新版本」，不要新增部署（網址會變，GPT 的設定要跟著改）。
+ * 介面：
+ *   GET  ?action=info&key=…   → {ok, customers:[{name,status}], errTypes, csTypes}
+ *   POST {key, table:'疏失'|'客服', date?, customer, type, what, openaiFileIdRefs?}
+ *        → {ok, table, row, link, photos}
+ * 照片：GPT 附上的檔案（openaiFileIdRefs 的 download_link）存到「疏失表照片（記錄小幫手）」資料夾，
+ *      表格那格放「📷 照片」連結（點開是原尺寸）。資料夾分享給試算表的編輯者（只能看）。
+ */
+function doGet(e) {
+  var p = (e && e.parameter) || {};
+  if (!TL_apiKeyOk_(p.key)) return TL_json_({ ok: false, error: '密碼不對' });
+  var ss = SpreadsheetApp.openById(TL.SS_ID);
+  if ((p.action || 'info') === 'info') return TL_json_(TL_apiInfo_(ss));
+  return TL_json_({ ok: false, error: '不認得的 action' });
+}
+
+function doPost(e) {
+  var body = {};
+  try { body = JSON.parse((e && e.postData && e.postData.contents) || '{}'); } catch (x) { body = {}; }
+  var p = (e && e.parameter) || {};
+  if (!TL_apiKeyOk_(body.key || p.key)) return TL_json_({ ok: false, error: '密碼不對' });
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) return TL_json_({ ok: false, error: '試算表忙碌中，請再送一次' });
+  try {
+    return TL_json_(TL_apiAdd_(SpreadsheetApp.openById(TL.SS_ID), body));
+  } catch (err) {
+    console.error(err);
+    return TL_json_({ ok: false, error: String(err && err.message || err) });
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 產生寫入密碼（存在指令碼屬性，記錄裡會顯示一次，貼到 GPT 的設定）
+function TL_makeApiKey() {
+  var props = PropertiesService.getScriptProperties();
+  var key = props.getProperty('TL_API_KEY');
+  if (!key) {
+    key = Utilities.getUuid().replace(/-/g, '');
+    props.setProperty('TL_API_KEY', key);
+  }
+  Logger.log('記錄小幫手密碼：' + key);
+}
+
+function TL_apiKeyOk_(k) {
+  var key = TL_API_KEY || PropertiesService.getScriptProperties().getProperty('TL_API_KEY');
+  return !!key && String(k || '') === key;
+}
+
+function TL_json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function TL_listCol_(ss, col) {
+  var sh = ss.getSheetByName(TL.LISTS);
+  if (!sh) return [];
+  return sh.getRange(2, col, 59, 1).getValues().map(function (v) { return String(v[0]).trim(); })
+    .filter(function (x) { return x; });
+}
+
+function TL_apiInfo_(ss) {
+  var cust = [];
+  var sh = ss.getSheetByName(TL.CUST);
+  if (sh && sh.getLastRow() >= 2) {
+    sh.getRange(2, 1, sh.getLastRow() - 1, 2).getValues().forEach(function (v) {
+      var n = String(v[0]).trim();
+      if (n) cust.push({ name: n, status: String(v[1] || '') });
+    });
+  }
+  return { ok: true, customers: cust, errTypes: TL_listCol_(ss, 1), csTypes: TL_listCol_(ss, 4) };
+}
+
+function TL_apiAdd_(ss, b) {
+  var isErr = /疏失/.test(String(b.table || ''));
+  var isCs = /客服/.test(String(b.table || ''));
+  if (!isErr && !isCs) return { ok: false, error: 'table 要是「疏失」或「客服」' };
+  var what = String(b.what || '').trim();
+  if (!what) return { ok: false, error: '沒有內容（what）' };
+  var customer = String(b.customer || '').trim();
+  var date = /^\d{4}[\/-]\d{1,2}[\/-]\d{1,2}$/.test(String(b.date || '')) ? String(b.date).replace(/-/g, '/') : TL_today_();
+  var types = TL_listCol_(ss, isErr ? 1 : 4);
+  var type = types.indexOf(String(b.type || '').trim()) >= 0 ? String(b.type).trim() : '';
+
+  var sh = ss.getSheetByName(isErr ? TL.ERR : TL.CS);
+  var n = isErr ? TL_ERR_COLS.length : TL_CS_COLS.length;
+  var row = TL_firstEmptyRow_(sh, n, isErr);
+  var photos = TL_savePhotos_(ss, b.openaiFileIdRefs, date, customer);
+
+  if (isErr) {
+    // A 日期、C 發生什麼事、D 圖片、E 客戶、F 疏失類型
+    sh.getRange(row, 1).setValue(date);
+    sh.getRange(row, 3).setValue(what);
+    sh.getRange(row, 5).setValue(customer);
+    sh.getRange(row, 6).setValue(type);
+    if (photos.length) TL_setPhotoLinks_(sh.getRange(row, 4), photos);
+  } else {
+    // A 日期、D 類型、E 客戶、F 客人要什麼、G 圖片／附件（C 登記的客服不填：使用者 2026-12-03 說不需要）
+    sh.getRange(row, 1).setValue(date);
+    sh.getRange(row, 4).setValue(type);
+    sh.getRange(row, 5).setValue(customer);
+    sh.getRange(row, 6).setValue(what);
+    if (photos.length) TL_setPhotoLinks_(sh.getRange(row, 7), photos);
+  }
+  SpreadsheetApp.flush();
+  var link = 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + sh.getSheetId() + '&range=A' + row;
+  return { ok: true, table: isErr ? '疏失記錄表格' : '客服交接記錄表格', row: row, link: link, photos: photos.length,
+    typeIgnored: !!(b.type && !type) };
+}
+
+// 第一個「輸入欄都空白」的列
+function TL_firstEmptyRow_(sh, n, isErr) {
+  var last = Math.max(sh.getLastRow(), TL.FIRST);
+  var vals = sh.getRange(TL.FIRST, 1, last - TL.FIRST + 1, n).getValues();
+  var cols = isErr ? [0, 2, 3, 4, 5, 6] : [0, 2, 3, 4, 5, 6, 7];
+  for (var i = 0; i < vals.length; i++) {
+    var empty = cols.every(function (c) { return vals[i][c] === ''; });
+    if (empty) return TL.FIRST + i;
+  }
+  if (last >= sh.getMaxRows()) sh.insertRowsAfter(sh.getMaxRows(), 100);
+  return last + 1;
+}
+
+// 存照片：回傳 [{name, url}]
+function TL_savePhotos_(ss, refs, date, customer) {
+  if (!refs || !refs.length) return [];
+  var folder = TL_photoFolder_(ss);
+  var out = [];
+  refs.slice(0, 10).forEach(function (ref, i) {
+    try {
+      var url = ref && (ref.download_link || ref.downloadLink || ref.url);
+      if (!url) return;
+      var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true, followRedirects: true });
+      if (res.getResponseCode() !== 200) { console.warn('照片下載失敗 ' + res.getResponseCode()); return; }
+      var name = String(date).replace(/\//g, '') + '_' + (customer || '未填客戶') + '_' + (i + 1) +
+        (String(ref.name || '').match(/\.[A-Za-z0-9]{2,5}$/) || ['.jpg'])[0];
+      var file = folder.createFile(res.getBlob().setName(name));
+      out.push({ name: name, url: file.getUrl() });
+    } catch (x) { console.warn('照片存不了：' + x); }
+  });
+  return out;
+}
+
+function TL_photoFolder_(ss) {
+  var props = PropertiesService.getScriptProperties();
+  var id = props.getProperty('TL_PHOTO_FOLDER'), folder = null;
+  if (id) { try { folder = DriveApp.getFolderById(id); } catch (x) { folder = null; } }
+  if (!folder) {
+    folder = DriveApp.createFolder('疏失表照片（記錄小幫手）');
+    props.setProperty('TL_PHOTO_FOLDER', folder.getId());
+  }
+  // 試算表的編輯者都能看照片（每次補一下新加入的人）
+  try {
+    var have = {};
+    folder.getViewers().concat(folder.getEditors()).forEach(function (u) { have[u.getEmail()] = true; });
+    var me = Session.getEffectiveUser().getEmail();
+    ss.getEditors().forEach(function (u) {
+      var m = u.getEmail();
+      if (m && m !== me && !have[m]) folder.addViewer(m);
+    });
+  } catch (x) { console.warn('照片資料夾分享沒成功：' + x); }
+  return folder;
+}
+
+function TL_setPhotoLinks_(range, photos) {
+  var parts = photos.map(function (p, i) { return photos.length === 1 ? '📷 看照片' : '📷 照片' + (i + 1); });
+  var text = parts.join('  ');
+  var b = SpreadsheetApp.newRichTextValue().setText(text), pos = 0;
+  parts.forEach(function (t, i) { b.setLinkUrl(pos, pos + t.length, photos[i].url); pos += t.length + 2; });
+  range.setRichTextValue(b.build());
+}
+
+/* ================= 小工具 ================= */
+
+function TL_rows_(sh, n) {
+  if (!sh || sh.getLastRow() < TL.FIRST) return [];
+  return sh.getRange(TL.FIRST, 1, sh.getLastRow() - TL.FIRST + 1, n).getValues();
+}
+
+// 今天（台灣時間，只取日期）
+function TL_today_() {
+  return Utilities.formatDate(new Date(), TL.TZ, 'yyyy/MM/dd');
+}
+
+// 作業日：凌晨 0～6 點算前一天（00:00 那封信講的是「前一天」）
+function TL_workDay_() {
+  var now = new Date();
+  var h = Number(Utilities.formatDate(now, TL.TZ, 'H'));
+  return h < 6 ? new Date(now.getTime() - 24 * 3600 * 1000) : now;
+}
+
+function TL_esc_(s) {
+  return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
