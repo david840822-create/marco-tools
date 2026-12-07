@@ -166,15 +166,53 @@ function recordSeen_(seen, stop) {
   } finally { lock.releaseLock(); }
 }
 
-/* ===== 定時寄信提醒：今天的批次還沒更新價格 =====
- * 排程（setupPriceReminder 建立）：每天 21:30 左右、凌晨 00:30 左右（還算前一天）各檢查一次。有問題才寄信。
- * 收件人放在指令碼屬性 PRICE_REMIND_EMAIL（負責更新價格的人，可多個，用逗號隔開；程式碼和 GitHub 都不放信箱）：
- *   21:30 → 只寄給他們；00:30 還沒更新 → 再寄一次，並同時寄給這個 Apps Script 的擁有者。
- *   沒設定 PRICE_REMIND_EMAIL → 跟以前一樣只寄給擁有者。
- * （2026-12-02 擁有者要求：原本 19:00 寄給擁有者，但負責的人 21 點多才開始更新，幾乎每天都寄
- *   → 改成 21:30、寄給負責的人。） */
+/* ===== 定時寄信提醒：今天（當日）第一批還沒更新價格 =====
+ * 排程（setupPriceReminder 建立）：每天 22:00 左右檢查一次。第一批還沒更新才寄；已經更新就不寄。
+ *   今天還沒有人用小幫手打開過出貨批次列表（不知道今天有哪些批次）→ 不寄。
+ * 收件人＝生產部＋客服：
+ *   生產部＝部門交接表「人員名單」分頁裡，部門有「生產」或「理貨」、「收提醒信」打勾、有填信箱的人（名單改了自動跟著變）；
+ *   客服＝指令碼屬性 PRICE_REMIND_EMAIL。重複的信箱只寄一次；都沒有才寄給這個 Apps Script 的擁有者。程式碼和 GitHub 都不放信箱。
+ * （2026-12-07 擁有者要求：只在 22:00 寄、寄生產部＋客服、不寄主管；拿掉凌晨 00:30 那次；不知道今天批次就不寄。）
+ * （2026-12-02 擁有者要求：原本 19:00 寄給擁有者 → 改成 21:30、寄給負責的人。
+ *   2026-12-04 擁有者要求：主管審核把關、客服負責日常作業，擁有者不再收日常通知 → 改成 22:00、寄客服＋主管。） */
+function emailsOf_(prop) {
+  return String(PropertiesService.getScriptProperties().getProperty(prop) || '').replace(/\s+/g, '').split(',').filter(String);
+}
+function uniqEmails_(list) {
+  var out = [];
+  list.forEach(function (x) {
+    x = String(x || '').trim().toLowerCase();
+    if (/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x) && out.indexOf(x) < 0) out.push(x);
+  });
+  return out;
+}
+var TEAM_SPREADSHEET_ID = '1cMlszHzbHvAK_BVps4FC8dahIrsNoK_V2q2qpzcWbAI'; // 部門交接-每週待辦事項（人員名單）
+/* 生產部的信箱：人員名單分頁「部門」有「生產」或「理貨」、「收提醒信」打勾、有填信箱 */
+function productionEmails_() {
+  try {
+    var res = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + TEAM_SPREADSHEET_ID +
+      '/gviz/tq?tqx=out:csv&headers=1&sheet=' + encodeURIComponent('人員名單'),
+      { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) { console.warn('人員名單讀不到：HTTP ' + res.getResponseCode()); return []; }
+    var csv = Utilities.parseCsv(res.getContentText());
+    if (!csv.length) return [];
+    var head = csv[0].map(function (h) { return String(h).trim(); });
+    var iDept = head.indexOf('部門'), iMail = head.indexOf('信箱'), iOn = head.indexOf('收提醒信');
+    if (iDept < 0 || iMail < 0 || iOn < 0) { console.warn('人員名單標題對不上：' + head.join('、')); return []; }
+    return uniqEmails_(csv.slice(1).filter(function (r) {
+      return /生產|理貨/.test(String(r[iDept] || '')) && String(r[iOn] || '').trim().toUpperCase() === 'TRUE';
+    }).map(function (r) { return r[iMail]; }));
+  } catch (e) {
+    console.warn('人員名單讀不到：' + e);
+    return [];
+  }
+}
 function priceRemindTo_() {
-  return String(PropertiesService.getScriptProperties().getProperty('PRICE_REMIND_EMAIL') || '').replace(/\s+/g, '');
+  return uniqEmails_(productionEmails_().concat(emailsOf_('PRICE_REMIND_EMAIL'))).join(',');
+}
+/* 客服（日常作業的通知，例如車次沒分完）＝ PRICE_REMIND_EMAIL；沒設定才寄擁有者 */
+function staffTo_() {
+  return emailsOf_('PRICE_REMIND_EMAIL').join(',') || Session.getEffectiveUser().getEmail();
 }
 function priceReminderText_() {
   var day = Utilities.formatDate(workDay_(), TIME_ZONE, 'yyyy-MM-dd');
@@ -190,25 +228,25 @@ function priceReminderText_() {
   if (todo.length) lines.push('還沒更新：' + todo.join('、'));
   lines.push('已更新：' + (done.length ? done.map(function (k) { return k + '（' + String(log[k].at).slice(11) + '）'; }).join('、') : '無'));
   if (!todays.length) lines.push('（今天還沒有人用小幫手打開過出貨批次列表，所以不知道今天建了哪些批次）');
-  return { problem: problem, md: md, body: lines.join('\n') };
+  return { problem: problem, md: md, body: lines.join('\n'), known: todays.length > 0 };
 }
 function checkPriceReminder() {
   var r = priceReminderText_();
-  if (!r.problem) return;
-  var owner = Session.getEffectiveUser().getEmail(), to = priceRemindTo_();
-  var late = Number(Utilities.formatDate(new Date(), TIME_ZONE, 'H')) < 6; // 凌晨那一次（00:30）
-  MailApp.sendEmail(!to ? owner : (late ? to + ',' + owner : to), '⚠ 馬可：' + r.problem,
-    r.problem + '，請行政到後台按「馬可小幫手 → 💲 更新批次價格」。\n\n' + r.body +
-    (to && late ? '\n\n（晚上 21:30 已經提醒過一次，到現在還沒更新，所以這封也寄給負責人。）' : '') +
-    '\n\n後台：https://supply-admin.super-marco.com/delivery-batch/list\n（這封信由 Apps Script「每日報價自動備份」的價格提醒寄出）');
+  if (!r.problem || !r.known) return; // 已經更新、或還不知道今天有哪些批次 → 不寄
+  var to = priceRemindTo_() || Session.getEffectiveUser().getEmail();
+  MailApp.sendEmail(to, '⚠ 馬可：' + r.problem,
+    r.problem + '，價格還沒匯入，請記得到後台按「馬可小幫手 → 💲 更新批次價格」。\n\n' + r.body +
+    '\n\n後台：https://supply-admin.super-marco.com/delivery-batch/list\n（這封信由 Apps Script「每日報價自動備份」的價格提醒寄出，每天 22:00 檢查，寄給生產部和客服）');
 }
-/* 「車次沒分完」寄給擁有者：維持原本 19:00、00:30 這兩次（原本寫在 checkPriceReminder 裡，價格提醒改時間後分出來） */
+/* 「車次沒分完」：每天凌晨 01:00 左右檢查一次，有沒處理的才寄，只寄客服。
+ * 2026-12-04 擁有者要求：車次分配是日常作業，只寄客服（原本寄擁有者）。
+ * 2026-12-07 擁有者要求：只在凌晨 1 點寄（拿掉 10:00、16:00、19:00、00:30）。 */
 function checkAllocMissed() {
-  allocMissedMail_(Session.getEffectiveUser().getEmail());
+  allocMissedMail_(staffTo_());
 }
-/* ===== 常態 OK 清單「待審核」提醒信：寄給主管 =====
- * 收件人放在指令碼屬性 SUPERVISOR_EMAIL（可多個，用逗號隔開；程式碼和 GitHub 都不放信箱）。
- * 排程（setupOkReminder 建立）：每天 10:00、16:00 左右各檢查一次（主管 17:00 上班，16:00 先通知），
+/* ===== 常態 OK 清單「待審核」提醒信：寄給主管＋客服 =====
+ * 收件人＝指令碼屬性 SUPERVISOR_EMAIL（主管）＋ PRICE_REMIND_EMAIL（客服），重複的只寄一次（程式碼和 GitHub 都不放信箱）。
+ * 排程（setupOkReminder 建立）：每天 16:00 左右檢查一次（2026-12-07 擁有者要求：拿掉 10:00、加寄客服），
  * 「常態 OK 清單」或「數量異常學習清單」有待審核才寄；信裡寫筆數和直接打開該分頁的連結。 */
 var OK_SPREADSHEET_ID = '17vD0XABzHYb6wLdZcL94xV4zEflM8MF7v4yyhJ7cc5o';
 var OK_SHEET_URL = 'https://docs.google.com/spreadsheets/d/' + OK_SPREADSHEET_ID + '/edit';
@@ -227,13 +265,19 @@ function okPendingCounts_() {
   return out;
 }
 /* 「異常紀錄」裡出貨單記的「車次沒分完」（G 欄 alloc-missed）、N 欄還沒寫處理結果的列（2026-11-27 使用者要求：漏分一定要讓擁有者知道） */
+/* 2026-12-04：改用 export（gviz 會把同一欄裡少數型別的格子讀成空白，信裡的批次編號因此不見）；export 讀不到才退回 gviz */
+var OK_LOG_GID = '1751149213'; // 「異常紀錄」分頁
 function okLogRows_() {
-  var res = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + OK_SPREADSHEET_ID + '/gviz/tq?tqx=out:csv&headers=1&sheet=' + encodeURIComponent('異常紀錄'),
-    { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
-  if (res.getResponseCode() !== 200) return [];
-  var csv = Utilities.parseCsv(res.getContentText());
-  if (!csv.length || String(csv[0][12] || '').indexOf('處理結果') < 0) return [];
-  return csv.slice(1);
+  var auth = { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true };
+  var urls = ['https://docs.google.com/spreadsheets/d/' + OK_SPREADSHEET_ID + '/export?format=csv&gid=' + OK_LOG_GID,
+    'https://docs.google.com/spreadsheets/d/' + OK_SPREADSHEET_ID + '/gviz/tq?tqx=out:csv&headers=1&sheet=' + encodeURIComponent('異常紀錄')];
+  for (var i = 0; i < urls.length; i++) {
+    var res = UrlFetchApp.fetch(urls[i], auth);
+    if (res.getResponseCode() !== 200) continue;
+    var csv = Utilities.parseCsv(res.getContentText());
+    if (csv.length && String(csv[0][12] || '').indexOf('處理結果') >= 0) return csv.slice(1);
+  }
+  return [];
 }
 function allocMissedRows_() {
   return okLogRows_().filter(function (r) { return String(r[6] || '').trim() === 'alloc-missed' && !String(r[13] || '').trim(); });
@@ -244,19 +288,20 @@ function allocMissedMail_(to) {
   if (!rows.length || !to) return rows.length;
   MailApp.sendEmail(to, '🚨 馬可：出貨單車次沒分完 ' + rows.length + ' 筆，請確認',
     rows.map(function (r) { return '・' + r[1] + ' ' + r[3] + '：' + r[7]; }).join('\n') +
-    '\n\n請確認後台「出貨批次 → 車次分配」已經手動分好、出貨單重新產生過。' +
-    '\n處理好後到「異常紀錄」分頁，在那一列的 N 欄「追蹤結果」寫處理結果（例如：已手動分好），就不會再寄：\n' + OK_SHEET_URL +
-    '\n\n（這封信由 Apps Script「每日報價自動備份」寄出，每天 10:00、16:00、19:00、00:30 檢查）');
+    '\n\n請到後台「出貨批次 → 車次分配」看這一批：還有沒分配的就手動分好、出貨單重新產生；已經都分好了就是沒問題。' +
+    '\n確認後到「異常紀錄」分頁，在那一列的 N 欄「追蹤結果」寫結果（例如：已手動分好／後台已全部分好），就不會再寄：\n' + OK_SHEET_URL +
+    '\n\n（這封信由 Apps Script「每日報價自動備份」寄給客服，每天凌晨 01:00 左右檢查）');
   return rows.length;
 }
 /* 「異常紀錄」裡會計按「有錯，要更改」的（處理結果以「確認有錯」開頭）、N 欄「追蹤結果」還沒寫的 → 待追蹤筆數（2026-11-27 使用者要求：有錯要有人追） */
 function okTrackCount_() {
   return okLogRows_().filter(function (r) { return /^確認有錯/.test(String(r[12] || '').trim()) && !String(r[13] || '').trim(); }).length;
 }
+function okRemindTo_() {
+  return uniqEmails_(emailsOf_('SUPERVISOR_EMAIL').concat(emailsOf_('PRICE_REMIND_EMAIL'))).join(',');
+}
 function okPendingReminder() {
-  var to = PropertiesService.getScriptProperties().getProperty('SUPERVISOR_EMAIL');
-  var owner = Session.getEffectiveUser().getEmail();
-  allocMissedMail_(to ? to + ',' + owner : owner); // 車次沒分完：主任、客服三、擁有者都寄
+  var to = okRemindTo_();
   if (!to) return;
   var list = okPendingCounts_().filter(function (x) { return x.n > 0; });
   var track = 0; try { track = okTrackCount_(); } catch (e) {}
@@ -269,39 +314,36 @@ function okPendingReminder() {
     '\n\n點這裡直接打開試算表：\n' + OK_SHEET_URL +
     (list.length ? '\n・待審核：在 A 欄把「待審核」改成「核准」或「退回」（下方分頁可切換「常態OK清單」和「數量異常學習清單」）' : '') +
     (track ? '\n・有錯待追蹤：到「異常紀錄」分頁，M 欄是「確認有錯」的，在 N 欄「追蹤結果」寫原因或處理方式（例如：理貨秤錯、已提醒），寫了就不再提醒' : '') +
-    '\n\n（這封信由 Apps Script「每日報價自動備份」寄出，每天 10:00、16:00 檢查，有待處理才寄）');
+    '\n\n（這封信由 Apps Script「每日報價自動備份」寄出，每天 16:00 檢查，有待處理才寄，寄給主管和客服）');
 }
 /* 在編輯器手動執行一次：建立待審核提醒排程（不寄信，只在記錄裡顯示目前幾筆） */
 function setupOkReminder() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     if (t.getHandlerFunction() === 'okPendingReminder') ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('okPendingReminder').timeBased().everyDays(1).atHour(10).nearMinute(0).inTimezone(TIME_ZONE).create();
   ScriptApp.newTrigger('okPendingReminder').timeBased().everyDays(1).atHour(16).nearMinute(0).inTimezone(TIME_ZONE).create();
-  var to = PropertiesService.getScriptProperties().getProperty('SUPERVISOR_EMAIL') || '';
-  console.log('已建立待審核提醒排程（10:00、16:00）；收件人 ' + (to ? to.split(',').length + ' 位' : '還沒設定') + '；目前 ' +
+  var to = okRemindTo_();
+  console.log('已建立待審核提醒排程（16:00）；收件人 ' + (to ? to.split(',').length + ' 位' : '還沒設定') + '；目前 ' +
     okPendingCounts_().map(function (x) { return x.name + ' ' + x.n + ' 筆'; }).join('、'));
 }
 
-/* 在編輯器手動執行一次：建立排程（價格提醒 21:30、00:30；車次沒分完 19:00、00:30），並寄一封測試信給擁有者。
- * 改了 PRICE_REMIND_EMAIL 不用重跑（每次寄信都重新讀）；改時間才要重跑。 */
+/* 在編輯器手動執行一次：建立排程（價格提醒 22:00；車次沒分完 01:00），並寄一封測試信給擁有者。
+ * 改了人員名單、PRICE_REMIND_EMAIL 不用重跑（每次寄信都重新讀）；改時間才要重跑。 */
 function setupPriceReminder() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     var h = t.getHandlerFunction();
     if (h === 'checkPriceReminder' || h === 'checkAllocMissed') ScriptApp.deleteTrigger(t);
   });
-  ScriptApp.newTrigger('checkPriceReminder').timeBased().everyDays(1).atHour(21).nearMinute(30).inTimezone(TIME_ZONE).create();
-  ScriptApp.newTrigger('checkPriceReminder').timeBased().everyDays(1).atHour(0).nearMinute(30).inTimezone(TIME_ZONE).create();
-  ScriptApp.newTrigger('checkAllocMissed').timeBased().everyDays(1).atHour(19).nearMinute(0).inTimezone(TIME_ZONE).create();
-  ScriptApp.newTrigger('checkAllocMissed').timeBased().everyDays(1).atHour(0).nearMinute(30).inTimezone(TIME_ZONE).create();
-  var r = priceReminderText_(), to = priceRemindTo_();
-  MailApp.sendEmail(Session.getEffectiveUser().getEmail(), '✅ 馬可：價格更新提醒已設定（測試信）',
-    '之後每天 21:30 左右、凌晨 00:30 左右檢查一次，今天第一批還沒更新價格才會寄信。' +
-    '\n・21:30 寄給：' + (to || '你（還沒設定 PRICE_REMIND_EMAIL）') +
-    '\n・00:30 還沒更新：寄給 ' + (to ? to + '，也寄給你' : '你') +
-    '\n\n目前狀態（' + r.md + '）：' + (r.problem || '沒有問題') + '\n' + r.body);
-  console.log('已建立排程（價格提醒 21:30、00:30；車次沒分完 19:00、00:30）並寄出測試信；價格提醒收件人 ' +
-    (to ? to.split(',').length + ' 位' : '還沒設定（寄給擁有者）'));
+  ScriptApp.newTrigger('checkPriceReminder').timeBased().everyDays(1).atHour(22).nearMinute(0).inTimezone(TIME_ZONE).create();
+  ScriptApp.newTrigger('checkAllocMissed').timeBased().everyDays(1).atHour(1).nearMinute(0).inTimezone(TIME_ZONE).create();
+  var r = priceReminderText_(), to = priceRemindTo_(), staff = staffTo_(), nMiss = 0;
+  try { nMiss = allocMissedRows_().length; } catch (e) {}
+  MailApp.sendEmail(Session.getEffectiveUser().getEmail(), '✅ 馬可：提醒信已設定（測試信）',
+    '・價格還沒更新：每天 22:00 左右檢查，今天第一批還沒更新價格才寄（還不知道今天有哪些批次就不寄），寄給 ' + (to || '你（生產部、客服都找不到信箱）') +
+    '\n・車次沒分完：每天凌晨 01:00 左右檢查，有沒處理的才寄，寄給 ' + staff + '（目前 ' + nMiss + ' 筆沒處理）' +
+    '\n\n目前價格狀態（' + r.md + '）：' + (r.problem || '沒有問題') + '\n' + r.body);
+  console.log('已建立排程（價格提醒 22:00；車次沒分完 01:00）並寄出測試信；價格提醒收件人 ' +
+    (to ? to.split(',').length + ' 位' : '還沒設定（寄給擁有者）') + '；車次沒分完收件人 ' + staff.split(',').length + ' 位，目前 ' + nMiss + ' 筆沒處理');
 }
 
 /* 價格檔名的日期（Mdd）＋ 月資料夾的年份 → yyyy-MM-dd */

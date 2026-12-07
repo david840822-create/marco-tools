@@ -7,7 +7,7 @@
  * 第一次使用：函式選單選 TL_setup → 執行 → 授權。
  *   會建好：疏失記錄表格、客服交接記錄表格（原本的空白分頁）、每週盤點、
  *          人員名單、客戶名單、下拉選單設定，並設定「編輯時自動處理」和
- *          每天 16:00、00:00、08:00 寄提醒信。
+ *          每天 08:00、16:00 寄提醒信（有事要處理才寄）。
  *   再跑一次 TL_setup 是安全的：只會重設格式／下拉／公式，不會動已經填的資料。
  *
  * 這個檔案在 GitHub 是公開的：不要寫入信箱、客戶資料。
@@ -112,7 +112,7 @@ function TL_setup() {
   SpreadsheetApp.flush();
   // 客戶名單第一次同步（抓近 45 天的理貨表格）。時間不夠會停在一半，之後每小時自動接著抓。
   var r = TL_syncCustomers_(ss, t0 + 4.5 * 60 * 1000);
-  Logger.log('完成：三張表、下拉選單、自動處理、每天 16:00／00:00／08:00 提醒信都設定好了。\n' +
+  Logger.log('完成：三張表、下拉選單、自動處理、每天 08:00／16:00 提醒信都設定好了。\n' +
     '客戶名單：看了 ' + r.files + ' 個理貨表格，新增 ' + r.added + ' 家客戶' + (r.more ? '（還沒看完，之後每小時會自動接著做）' : '') + '。');
 }
 
@@ -206,7 +206,8 @@ function TL_applyHide_(sh) {
   }
 }
 
-/* ================= 每天 16:00、00:00、08:00 提醒信（觸發器） ================= */
+/* ================= 每天 08:00、16:00 提醒信（觸發器） =================
+ * 2026-12-07 擁有者要求：拿掉 00:00；沒有要處理的事就不寄；信裡只列有事的項目（0 件的、「今天登記了哪些」都不列）。 */
 
 function TL_remind() {
   TL_sendReminder_(false);
@@ -239,7 +240,7 @@ function TL_sendReminder_(testOnlyMe) {
     return v[5] !== '' && v[7] === '' && !TL_isClosed_(TL.CS, v);
   });
 
-  if (!testOnlyMe && !todayNew.length && !unclaimed.length && !noRecord.length && !csOpen.length) return;
+  if (!testOnlyMe && !unclaimed.length && !noRecord.length && !csOpen.length) return; // 沒有要處理的事 → 不寄
 
   var to;
   if (testOnlyMe) {
@@ -262,14 +263,16 @@ function TL_sendReminder_(testOnlyMe) {
   };
 
   var sections = [];
-  sections.push({ title: md + ' 登記的疏失：' + todayNew.length + ' 件', items: todayNew.map(errLine) });
-  sections.push({ title: '🔴 疏失還沒人認領：' + unclaimed.length + ' 件（請相關的人到表格選自己名字認領）', items: unclaimed.map(errLine) });
+  if (unclaimed.length) sections.push({ title: '🔴 疏失還沒人認領：' + unclaimed.length + ' 件（請相關的人到表格選自己名字認領）', items: unclaimed.map(errLine) });
   if (noRecord.length) sections.push({ title: '⚠️ 按了結案但沒寫處理紀錄：' + noRecord.length + ' 件', items: noRecord.map(errLine) });
-  sections.push({ title: '🔴 客服交接還沒人接：' + csOpen.length + ' 件', items: csOpen.map(csLine) });
+  if (csOpen.length) sections.push({ title: '🔴 客服・採購交接還沒人接：' + csOpen.length + ' 件（採購、報價、詢價、詢品等，請負責的人到表格接手）', items: csOpen.map(csLine) });
 
   var link = 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + err.getSheetId();
-  var subject = '【記錄表提醒】' + md + ' 疏失 ' + todayNew.length + ' 件｜還沒人認領 ' + unclaimed.length +
-    ' 件｜客服還沒人接 ' + csOpen.length + ' 件' + (testOnlyMe ? '（測試）' : '');
+  var subj = [];
+  if (unclaimed.length) subj.push('疏失還沒人認領 ' + unclaimed.length + ' 件');
+  if (noRecord.length) subj.push('結案沒寫處理紀錄 ' + noRecord.length + ' 件');
+  if (csOpen.length) subj.push('客服・採購交接還沒人接 ' + csOpen.length + ' 件');
+  var subject = '【記錄表提醒】' + md + ' ' + (subj.join('｜') || '目前沒有待處理') + (testOnlyMe ? '（測試）' : '');
 
   var text = [], html = [];
   sections.forEach(function (s) {
@@ -341,7 +344,7 @@ function TL_setupPeople_(ss) {
   var heads = ['姓名', '部門', '信箱', '收提醒信', '備註'];
   sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold').setBackground(TL.C_BANNER);
   sh.getRange('A1').setNote('疏失表、客服交接表的「認領人／接手人／責任人」下拉選單就是這一欄。\n新同事加在最下面；離職的整列刪掉。');
-  sh.getRange('C1').setNote('每天 16:00、00:00、08:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人。');
+  sh.getRange('C1').setNote('每天 08:00、16:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
 
   var rows = [], names = {};
   var line = ss.getSheetByName(TL.LINE_PEOPLE);
@@ -901,10 +904,25 @@ function TL_setupTriggers_(ss) {
   });
   ScriptApp.newTrigger('TL_syncCustomers').timeBased().everyHours(1).create();
   ScriptApp.newTrigger('TL_onEdit').forSpreadsheet(ss).onEdit().create();
-  ScriptApp.newTrigger('TL_remind').timeBased().atHour(16).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
-  ScriptApp.newTrigger('TL_remind').timeBased().atHour(0).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
-  // 早上 8 點再一封（使用者 2026-12-04 加）。8 點已經算今天，「當天登記」通常是 0，重點是還沒人認領／還沒人接的
+  TL_makeRemindTriggers_();
+}
+
+// 提醒信排程：每天 08:00、16:00（2026-12-07 擁有者要求，拿掉 00:00）
+function TL_makeRemindTriggers_() {
   ScriptApp.newTrigger('TL_remind').timeBased().atHour(8).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+  ScriptApp.newTrigger('TL_remind').timeBased().atHour(16).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+}
+
+// 在編輯器手動執行：只重建提醒信排程＋更新人員名單 C1 的說明（不動其他設定、不寄信）
+function TL_resetReminderTriggers() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'TL_remind') ScriptApp.deleteTrigger(t);
+  });
+  TL_makeRemindTriggers_();
+  var sh = SpreadsheetApp.openById(TL.SS_ID).getSheetByName(TL.PEOPLE);
+  if (sh) sh.getRange('C1').setNote('每天 08:00、16:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
+  var n = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'TL_remind'; }).length;
+  Logger.log('提醒信排程已重建：08:00、16:00（共 ' + n + ' 個）');
 }
 
 /* ================= 記錄小幫手（ChatGPT 自訂 GPT）收件口 =================
