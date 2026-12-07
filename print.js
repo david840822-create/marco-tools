@@ -396,7 +396,7 @@
   panel.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:340px;max-height:85vh;overflow:auto;background:#fff;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;padding:14px;';
   panel.innerHTML = '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b style="font-size:16px;color:#2e7d4f">依車號列印出貨單</b><span id="mk-x" style="cursor:pointer;font-size:20px;line-height:1">×</span></div><div id="mk-body">讀取批次中…</div><div id="mk-status" style="margin-top:8px;color:#555;font-size:13px;white-space:pre-line"></div>';
   document.body.appendChild(panel);
-  panel.querySelector('#mk-x').onclick = function () { panel.remove(); };
+  panel.querySelector('#mk-x').onclick = function () { clearOpenBtn(); panel.remove(); };
   var body = panel.querySelector('#mk-body');
   var statusEl = panel.querySelector('#mk-status');
   function status(s) {
@@ -442,6 +442,7 @@
       boxes.forEach(function (c) { c.checked = !allOn; });
       a.textContent = allOn ? '整天全選' : '取消整天';
       resetPriceGate();
+      clearOpenBtn();
     };
   });
 
@@ -543,6 +544,16 @@
     }
     var orders = r.orders;
     if (!orders.length) { res.warns.push('批次 ' + b.no + ' 沒有可列印的訂單'); return res; }
+    /* 名稱有「自取」、後台沒有配送路線（車號沒輸入、後台不能分車）的單 → 照自取印（2026-12-07，跟出貨前比對同一個判斷）。
+     * 要先到車次分配頁確認真的沒有路線：有路線的（例如「…-市場自取」走 5車）照車號印。 */
+    var noRouteIds = {}, candIds = {};
+    var nameCand = orders.filter(function (o) { return carKey(o.car).letter === '~' && /自取/.test(o.name); });
+    nameCand.forEach(function (o) { candIds[o.id] = 1; });
+    if (nameCand.length) {
+      prog(b, '確認名稱有「自取」的單有沒有配送路線…');
+      try { (await inAllocQueue(function () { return readUnallocAll(b); })).forEach(function (x) { if (x.id && candIds[x.id] && x.n < 1) noRouteIds[x.id] = 1; }); }
+      catch (e) { res.warns.push('批次 ' + b.no + '：讀不到車次分配頁面，' + nameCand.map(function (o) { return o.name; }).join('、') + ' 沒辦法確認是不是自取（' + ((e && e.message) || e) + '）'); }
+    }
 
     prog(b, '載入出貨明細（' + orders.length + ' 張）…');
     var ids = orders.map(function (o) { return o.id; });
@@ -578,6 +589,10 @@
         if (pick && pick.ok) res.pickWarn.push(o.name + '：在自取車次（' + PICKUP_LETTER + '），但理貨儀表板沒有列為自取，請確認（出貨單照自取印）');
       }
       if (!pu && noteTag && !(pick && pick.ok)) pu = { tag: noteTag.tag, route: '', src: 'note' };
+      if (!pu && noRouteIds[o.id]) {
+        if (pick && pick.ok && pick.offNo[o.orderNo]) res.pickWarn.push(o.name + '：名稱有「自取」、後台沒有配送路線，但理貨儀表板標為「不是自取」，請確認（出貨單照沒有車次印）');
+        else pu = { tag: '自取', route: '', src: 'name' };
+      }
       if (pu) {
         o.pickup = pu;
         res.pickNames.push(o.name + (pu.route ? '（原' + pu.route + '）' : ''));
@@ -613,9 +628,11 @@
     check = { key: '', res: null };
     var el = panel.querySelector('#mk-checkres'), g = panel.querySelector('#mk-go');
     if (el) el.innerHTML = '';
+    clearOpenBtn();
     if (g && !priceGateOpen) { g.textContent = '產生出貨單（依車號排序）'; g.style.background = '#2e7d4f'; }
   }
   [].forEach.call(panel.querySelectorAll('.mk-b, #mk-autoalloc'), function (c) { c.addEventListener('change', resetCheck); });
+  panel.querySelector('#mk-skipcancel').addEventListener('change', function () { clearOpenBtn(); });
   function fmtN(n) { return isFinite(n) ? String(Math.round(n * 1000) / 1000) : '?'; }
   /* 實秤公斤 → 後台單位的數量（「粒|秤重台斤計價」這類照「|」後面的計價單位）；換不了回 null */
   function unitWord(unit) {
@@ -858,6 +875,7 @@
     var opts = { skipCancel: panel.querySelector('#mk-skipcancel').checked, autoAlloc: panel.querySelector('#mk-autoalloc').checked, pick: (check.res && check.res.pick) || {} };
     /* 出貨前比對：這次勾的批次還沒比對過 → 先比對、列出結果，不產生（再按一次才產生） */
     if (check.key !== pickedKey()) {
+      clearOpenBtn();
       var goBtn = this;
       goBtn.disabled = true; goBtn.style.opacity = .6; goBtn.textContent = '比對中…';
       panel.querySelector('#mk-checkres').innerHTML = '';
@@ -877,14 +895,22 @@
     }
     this.disabled = true; this.style.opacity = .6;
     var T0 = Date.now();
-    var win = window.open('', '_blank');
-    if (win) win.document.write('<meta charset="utf-8"><title>處理中…</title><p style="font:16px sans-serif;padding:20px">正在整理出貨單，請稍候…（請勿關閉後台分頁）</p>');
+    /* 2026-12-07：以前一按就先開新分頁，後台分頁跑到背後，Chrome 會把背後的分頁放慢，
+     * 分配車次頁面等不到（12/7 兩批整批沒分到車次、出貨單沒有車號）。
+     * 改成留在後台分頁跑完，好了再按「打開出貨單」開新分頁（按按鈕開的分頁不會被瀏覽器擋）。 */
+    clearOpenBtn();
+    var runKey = pickedKey(), runNos = picked.map(function (p) { return p.no; }).join('、');
+    var wentHidden = document.hidden;
+    var onVis = function () { if (document.hidden) wentHidden = true; };
+    document.addEventListener('visibilitychange', onVis);
 
     /* 所有批次同時處理（以前是一個一個來） */
     var progress = {};
     function prog(b, s) {
       progress[b.no] = s;
-      status(picked.map(function (p) { return p.no + '：' + (progress[p.no] || '等待中…'); }).join('\n'));
+      status('整理出貨單中…請留在這個分頁，不要切到別的分頁（切走會變慢，車次可能分不完）'
+        + (wentHidden ? '\n⚠ 剛剛有切到別的分頁，請留在這裡等它跑完' : '') + '\n'
+        + picked.map(function (p) { return p.no + '：' + (progress[p.no] || '等待中…'); }).join('\n'));
     }
     var results;
     try {
@@ -893,8 +919,8 @@
           function (e) { prog(b, '失敗：' + e.message); return { b: b, warns: ['批次 ' + b.no + ' 發生錯誤：' + e.message], secs: [] }; });
       }));
     } catch (e) {
+      document.removeEventListener('visibilitychange', onVis);
       status('發生錯誤：' + e.message);
-      if (win) win.document.body.innerHTML = '<p style="font:16px sans-serif;padding:20px;color:#c00">發生錯誤：' + esc(e.message) + '</p>';
       this.disabled = false; this.style.opacity = 1;
       return;
     }
@@ -915,9 +941,9 @@
     var missedHtml = missedNotes.length ? '<div style="margin:0 0 8px;background:#fdecea;border:3px solid #c62828;color:#b71c1c;border-radius:8px;padding:10px 12px;font-size:17px;font-weight:700">⚠ 車次沒有分完！<div style="font-size:14px;font-weight:400;margin-top:4px">' + missedNotes.map(esc).join('<br>') + '<br>已經自動重試一次還是失敗，請到後台「車次分配」手動分好，再重新產生出貨單。</div></div>' : '';
     var missedText = missedNotes.length ? '⚠⚠ 車次沒有分完！\n' + missedNotes.join('\n') + '\n請到後台「車次分配」手動分好，再重新產生出貨單。\n\n' : '';
     // 車次沒分完 → 記到「異常紀錄」（code=alloc-missed）；每天的提醒信（只寄客服，10:00／16:00／19:00／00:30）會一直列出，直到 N 欄寫了處理結果
-    if (missedNotes.length) logAllocMissed(results);
+    if (missedNotes.length) logAllocMissed(results, wentHidden);
 
-    if (!sections.length) { status(missedText + '沒有可列印的訂單。\n' + warns.join('\n')); if (win) win.close(); this.disabled = false; this.style.opacity = 1; return; }
+    if (!sections.length) { document.removeEventListener('visibilitychange', onVis); status(missedText + '沒有可列印的訂單。\n' + warns.join('\n')); this.disabled = false; this.style.opacity = 1; return; }
 
     /* 3) 依車號排序：A 車 → B 車 …，沒有車次的排最後。
           同一台車裡，同一位客人（不同批次）的訂單排在一起，
@@ -985,17 +1011,45 @@
 
     // 車次沒分完：出貨單分頁跳出一定要按「確定」的提醒（印的人一定看得到）
     var missedAlert = missedNotes.length ? '⚠ 車次沒有分完！\n\n' + missedNotes.join('\n') + '\n\n已經自動重試一次還是失敗。請先到後台「車次分配」手動分好，再重新產生出貨單。\n（已自動記錄，負責人會收到提醒信）' : '';
-    if (win && !win.closed) {
-      win.document.open(); win.document.write(out); win.document.close();
-      if (missedAlert) setTimeout(function () { try { win.focus(); win.alert(missedAlert); } catch (e) { alert(missedAlert); } }, 300);
-      status(missedText + '完成！共 ' + nCust + ' 位客戶、' + nOrders + ' 張訂單、' + nPages + ' 頁，已在新分頁開啟（用時 ' + Math.round((Date.now() - T0) / 1000) + ' 秒）。' + (pickNames.length ? '\n自取 ' + pickNames.length + ' 張：' + pickNames.join('、') : '') + (pickWarns.length ? '\n⚠ 自取要確認：' + pickWarns.join('\n⚠ ') : '') + (allocNotes.length ? '\n自動分配車次：' + allocNotes.join('；') : '') + (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : ''));
-    } else {
-      status('瀏覽器擋住了新分頁，改在目前頁面顯示（列印完按「上一頁」回後台）。');
-      document.open(); document.write(out); document.close();
-      if (missedAlert) setTimeout(function () { alert(missedAlert); }, 300);
-    }
+    document.removeEventListener('visibilitychange', onVis);
+    var stale = pickedKey() !== runKey; // 處理中改了勾選：這份只有開始時勾的批次
+    var staleMsg = stale ? '⚠ 處理中有改勾選：這份出貨單只有批次 ' + runNos + '，要包含新勾的批次請再按一次「產生出貨單」。\n' : '';
+    var doneMsg = missedText + staleMsg + '完成！共 ' + nCust + ' 位客戶、' + nOrders + ' 張訂單、' + nPages + ' 頁（用時 ' + Math.round((Date.now() - T0) / 1000) + ' 秒）。請按上面的「打開出貨單」。' + (pickNames.length ? '\n自取 ' + pickNames.length + ' 張：' + pickNames.join('、') : '') + (pickWarns.length ? '\n⚠ 自取要確認：' + pickWarns.join('\n⚠ ') : '') + (allocNotes.length ? '\n自動分配車次：' + allocNotes.join('；') : '') + (warns.length ? '\n⚠ ' + warns.join('\n⚠ ') : '');
+    status(doneMsg);
+    showOpenBtn(this, nOrders, missedNotes.length > 0, runNos, stale, function () {
+      var win = window.open('', '_blank');
+      if (win) {
+        win.document.open(); win.document.write(out); win.document.close();
+        if (missedAlert) setTimeout(function () { try { win.focus(); win.alert(missedAlert); } catch (e) { alert(missedAlert); } }, 300);
+      } else {
+        status('瀏覽器擋住了新分頁，改在目前頁面顯示（列印完按「上一頁」回後台）。');
+        document.open(); document.write(out); document.close();
+        if (missedAlert) setTimeout(function () { alert(missedAlert); }, 300);
+      }
+    });
     this.disabled = false; this.style.opacity = 1;
   };
+  /* 「打開出貨單」按鈕：整理好才出現，放在「產生出貨單」下面；換勾選批次就拿掉（避免開到舊的） */
+  /* 重開小幫手時標題可能還是「✅ 出貨單好了」，原本的標題記在 window 上 */
+  var docTitle0 = /^✅/.test(document.title) ? (window.__mkDocTitle0 || '馬可供應商後台') : document.title;
+  window.__mkDocTitle0 = docTitle0;
+  function clearOpenBtn() {
+    var old = panel.querySelector('#mk-open');
+    if (old) old.remove();
+    if (/^✅/.test(document.title)) document.title = docTitle0;
+  }
+  function showOpenBtn(goBtn, n, missed, nos, stale, open) {
+    clearOpenBtn();
+    var ob = document.createElement('button');
+    ob.id = 'mk-open';
+    ob.textContent = (missed ? '⚠ 車次沒分完！' : stale ? '⚠ 勾選已改，' : '📄 ') + '打開出貨單（批次 ' + nos + '，' + n + ' 張）';
+    ob.style.cssText = 'margin-top:8px;width:100%;padding:12px;background:' + (missed || stale ? '#c62828' : '#1565c0') + ';color:#fff;border:0;border-radius:6px;font-size:16px;font-weight:700;cursor:pointer';
+    ob.onclick = function () { document.title = docTitle0; open(); };
+    goBtn.parentNode.insertBefore(ob, goBtn.nextSibling);
+    if (!/^✅/.test(document.title)) { docTitle0 = document.title; window.__mkDocTitle0 = docTitle0; }
+    document.title = '✅ 出貨單好了';
+    try { ob.scrollIntoView({ block: 'nearest' }); } catch (e) {}
+  }
 
   /* ================= 自動分配車次：1車→A、2車→B … 6車→F =================
    * 用後台自己的「車次分配」頁面操作（隱藏視窗），只處理「未分配車次列表」裡的訂單，
@@ -1066,7 +1120,7 @@
   async function showOrders(doc) {
     var b = btn(doc, '以訂單顯示'); if (!b) throw new Error('找不到「以訂單顯示」');
     b.click();
-    var r = await waitFor(stable(function () { return readUnalloc(doc); }, 3), 20000);
+    var r = await waitFor(stable(function () { return readUnalloc(doc); }, 3), 60000); // 2026-12-07：20 秒 → 60 秒（訂單多、電腦慢時 20 秒不夠）
     if (!r) throw new Error('「以訂單顯示」載入逾時');
     return r;
   }
@@ -1078,22 +1132,23 @@
    * 定時提醒信讀 G 欄 alloc-missed、N 欄空白的列：只寄客服（2026-12-04 起），10:00／16:00／19:00／00:30，N 欄寫了處理結果就不再提醒。
    * 分配頁面兩次都讀不到時，會先再開一次頁面只讀確認（allocLeft），真的有單沒分到才記；還是讀不到才記「讀不到（錯誤原因）」。 */
   var OK_API = 'https://script.google.com/macros/s/AKfycbxQK0BUWNmiNjh5sbU77y8X0YnerMfF7eakGQMjZJQxwsZBcw0Lh0QTDHjBognWIikpew/exec';
-  function logAllocMissed(results) {
+  function logAllocMissed(results, wentHidden) {
     var d = new Date(), day = d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2);
     var rows = results.filter(function (r) { return r.allocMissed && r.allocMissed.length; }).map(function (r) {
       return { date: day, customer: r.allocMissed.map(function (x) { return x.name; }).join('、').slice(0, 200), orderNo: '批次 ' + r.b.no, product: '車次分配', unit: '',
-        code: 'alloc-missed', text: '出貨單自動分配車次沒分完（重試一次仍失敗）：' + r.allocMissed.map(function (x) { return x.route + ' ' + x.name; }).join('、').slice(0, 300),
+        code: 'alloc-missed', text: '出貨單自動分配車次沒分完（重試一次仍失敗）：' + r.allocMissed.map(function (x) { return x.route + ' ' + x.name; }).join('、').slice(0, 300) + (wentHidden ? '（處理中後台分頁有被切到背後）' : ''),
         orig: '', cur: r.allocMissed.length, kg: '', source: '出貨單' };
     });
     if (!rows.length) return;
     try { fetch(OK_API, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ action: 'log', rows: rows }) }).catch(function () {}); } catch (e) {}
   }
   var allocQueue = Promise.resolve();
-  function allocRun(b, pk) {
-    var p = allocQueue.then(function () { return allocRunOne(b, pk); });
+  function inAllocQueue(fn) { // 車次分配頁一次只開一個（分配中再開別批的分配頁容易出錯）
+    var p = allocQueue.then(fn);
     allocQueue = p.catch(function () {});
     return p;
   }
+  function allocRun(b, pk) { return inAllocQueue(function () { return allocRunOne(b, pk); }); }
   async function allocRunOne(b, pk) {
     var log = [], changed = false, last = null;
     for (var tryNo = 1; tryNo <= 2; tryNo++) {
@@ -1119,14 +1174,18 @@
     var missed = left ? left.filter(function (x) { return x.n >= 1; }) : [{ route: '?', name: '分配頁面讀不到（' + (why || '原因不明') + '），請到後台確認' }];
     return { log: log, changed: changed, missed: missed.map(function (x) { return { route: x.route, name: x.name }; }) };
   }
-  /* 只讀：開分配頁面，回傳還沒分配、可以勾的單（讀不到會丟錯誤） */
-  async function allocLeft(b) {
+  /* 只讀：開分配頁面，回傳「未分配車次列表」的每一列（含沒有配送路線、不能勾的；讀不到會丟錯誤） */
+  async function readUnallocAll(b) {
     var f = await loadFrame(ORIGIN + '/delivery-batch/edit/' + b.id + '?pageType=vehicle', function (d) { return readVehicles(d) ? 1 : 0; }, 60000);
     try {
       await showOrders(f.frame.contentDocument);
       await waitFor(stable(function () { return readUnalloc(f.frame.contentDocument); }, 3), 8000);
-      return (readUnalloc(f.frame.contentDocument) || []).filter(function (r) { return !r.cb.disabled; });
+      return (readUnalloc(f.frame.contentDocument) || []).map(function (r) { return { id: r.id, route: r.route, n: r.n, name: r.name, disabled: !!r.cb.disabled }; });
     } finally { f.frame.remove(); }
+  }
+  /* 只讀：還沒分配、可以勾的單 */
+  async function allocLeft(b) {
+    return (await readUnallocAll(b)).filter(function (r) { return !r.disabled; });
   }
 
   /* pk＝自取：{ ids: {訂單ID: 1}（理貨儀表板列為自取的單）, byNote: true（問不到理貨 App 時，照那一列的訂單備註判斷）} */
