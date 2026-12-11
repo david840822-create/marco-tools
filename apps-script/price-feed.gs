@@ -28,6 +28,13 @@ function doGet(e) {
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
+function doPost(e) {
+  var out;
+  try { out = dailyGoodsPriceRequest_(JSON.parse(e.postData.contents)); }
+  catch (err) { out = { ok: false, error: String((err && err.message) || err) }; }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
 function priceFeed_(p) {
   /* 更新紀錄（只有批次編號和時間，不含價格）：不用密碼，讓每台電腦都能提醒 */
   if (p.action === 'status') { recordSeen_(p.seen, p.stop); return updateStatus_(); }
@@ -41,7 +48,7 @@ function priceFeed_(p) {
   return loadTodayPrices_();
 }
 
-var PRICE_FILE_RE = /^商品分組價\(行政每日更新價格\) (\d{3,4})\.xlsx$/;
+var PRICE_FILE_RE = /^商品分組價\(行政每日更新價格\) (\d{3,4})(?: (\d{6}))?\.xlsx$/;
 var MONTH_FOLDER_RE = /^(\d{4})年(\d{1,2})月報價資料$/;
 
 /* 作業日：凌晨 0～6 點算前一天 */
@@ -348,8 +355,15 @@ function listPriceFiles_() {
       }
     }
   }
-  files.sort(function (a, b) { return a.date < b.date ? 1 : a.date > b.date ? -1 : 0; });
+  files.sort(function (a, b) {
+    return b.date.localeCompare(a.date) || priceFileTime_(b.name).localeCompare(priceFileTime_(a.name));
+  });
   return { ok: true, today: Utilities.formatDate(wd, TIME_ZONE, 'yyyy-MM-dd'), files: files.slice(0, 15) };
+}
+
+function priceFileTime_(name) {
+  var match = PRICE_FILE_RE.exec(name);
+  return (match && match[2]) || '';
 }
 
 /* 讀指定的價格檔（只接受報價根資料夾底下月資料夾裡、檔名符合的檔） */
@@ -379,14 +393,21 @@ function loadTodayPrices_() {
 
   var folders = DriveApp.getFolderById(ARCHIVE_ROOT_FOLDER_ID).getFoldersByName(folderName);
   if (!folders.hasNext()) return { ok: false, notYet: true, today: md, error: '找不到資料夾：' + folderName };
-  var files = folders.next().getFilesByName(fileName);
-  if (!files.hasNext()) return { ok: false, notYet: true, today: md, error: '今天的價格檔還沒產生：' + fileName };
-  var file = files.next();
+  var files = folders.next().getFiles();
+  var file;
+  while (files.hasNext()) {
+    var candidate = files.next();
+    var match = PRICE_FILE_RE.exec(candidate.getName());
+    if (match && match[1] === md && (!file || priceFileTime_(candidate.getName()) > priceFileTime_(file.getName()))) {
+      file = candidate;
+    }
+  }
+  if (!file) return { ok: false, notYet: true, today: md, error: '今天的價格檔還沒產生：' + fileName };
 
   var table = readXlsxSheet_(file.getBlob(), PRICE_SHEET_NAME, PRICE_COLS);
   if (table.length < 2) return { ok: false, error: '價格檔的「' + PRICE_SHEET_NAME + '」分頁是空的' };
   return {
-    ok: true, name: fileName, today: md,
+    ok: true, name: file.getName(), today: md,
     created: file.getDateCreated().toISOString(),
     header: table[0], rows: table.slice(1)
   };

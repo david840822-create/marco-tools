@@ -362,7 +362,7 @@
 
   function showBatches() {
     if (!getKey()) { askKey(); return; }
-    var html = '<div style="font-size:13px;color:#666">選價格檔、勾選批次，按下去會直接匯入。價格檔每天約 17:00 產生。</div>' +
+    var html = '<div style="font-size:13px;color:#666">選價格檔、勾選批次，按下去會直接匯入。商品分組價格匯入成功後會留存價格檔。</div>' +
       '<div style="margin-top:8px"><b>價格檔</b> <select id="mk-pfile" style="font:inherit;padding:3px 4px;max-width:250px"><option value="">讀取中…</option></select>' +
       '<div id="mk-pfwarn" style="margin-top:4px;font-size:13px"></div></div>';
     var lastDate = null;
@@ -484,7 +484,7 @@
     if (f.date === today) { w.innerHTML = '<span style="color:#1b5e20">✓ 是今天（' + esc(mdLabel(today)) + '）的價格檔</span>'; return; }
     var newestToday = fileList[0] && fileList[0].date === today;
     w.innerHTML = '<div style="background:#fdecea;border:1px solid #e57373;color:#b71c1c;border-radius:6px;padding:6px 8px">⚠ 這<b>不是今天（' + esc(mdLabel(today)) + '）</b>的價格檔，是 ' + esc(mdLabel(f.date)) + ' 的。' +
-      (newestToday ? '' : '<br>今天的價格檔還沒產生（每天約 17:00）。') + '</div>';
+      (newestToday ? '' : '<br>今天還沒有匯入成功的價格備份。') + '</div>';
   }
 
   async function run() {
