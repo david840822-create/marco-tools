@@ -14,15 +14,21 @@ function dailyGoodsPriceRequest_(request) {
   try {
     var state = dailyGoodsState_(properties, day);
     if (request.action === 'status') return { ok: true, phase: state.phase };
-    if (request.action === 'start') {
-      if (state.phase === 'done') return { ok: true, phase: 'done' };
+    if (request.action === 'start' || request.action === 'restart') {
+      if (state.phase === 'done' && request.action !== 'restart') return { ok: true, phase: 'done' };
+      if (state.phase !== 'done' && request.action === 'restart') throw new Error('請先完成前一次更新');
       if (state.phase === 'uploading') {
         throw new Error('上次價格匯入結果未確認，請在馬可後台核對後處理');
       }
       if (state.attempt && Date.now() - state.touched < 300000) {
         throw new Error('另一個視窗可能正在執行，請稍後再試');
       }
-      state.phase = state.phase === 'imported' ? 'imported' : 'preparing';
+      if (state.phase === 'done') {
+        state.phase = 'waiting';
+        delete state.backupId;
+        delete state.backupName;
+      }
+      if (state.phase !== 'imported' && state.phase !== 'archived') state.phase = 'preparing';
       state.attempt = Utilities.getUuid();
       dailyGoodsSave_(properties, state);
       return { ok: true, phase: state.phase, attempt: state.attempt };
@@ -32,23 +38,62 @@ function dailyGoodsPriceRequest_(request) {
       var allowed = {
         preparing: ['uploading'],
         uploading: ['imported'],
-        imported: ['done']
+        imported: ['archived'],
+        archived: ['done']
       };
       if (request.action === 'release') {
         delete state.attempt;
       } else {
         if (!(allowed[state.phase] || []).includes(request.action)) throw new Error('作業順序不正確');
+        if (request.action === 'uploading' && !state.backupId) throw new Error('原始 Excel 尚未存妥，請重新匯出');
+        if (request.action === 'imported') {
+          state.backupName = dailyGoodsFileName_(day, Utilities.formatDate(new Date(), DAILY_GOODS_ZONE, 'HHmmss'));
+        }
+        if (request.action === 'archived') {
+          var backup = DriveApp.getFileById(state.backupId);
+          backup.setName(state.backupName);
+          if (backup.getName() !== state.backupName) throw new Error('無法確認 Excel 備份已留存');
+        }
         state.phase = request.action;
         if (state.phase === 'done') delete state.attempt;
       }
       dailyGoodsSave_(properties, state);
-      return { ok: true, phase: state.phase };
+      return { ok: true, phase: state.phase, backupName: state.backupName };
     }
     if (state.phase !== 'preparing') throw new Error('目前無法再次匯出');
   } finally {
     lock.releaseLock();
   }
-  return dailyGoodsExport_(properties, day);
+  var bytes = dailyGoodsExport_(properties);
+  lock.waitLock(10000);
+  try {
+    var current = dailyGoodsState_(properties, day);
+    if (current.attempt !== request.attempt || current.phase !== 'preparing') throw new Error('本次操作已失效');
+    if (current.backupId) {
+      var previous = DriveApp.getFileById(current.backupId);
+      if (!/^待確認匯入 /.test(previous.getName())) throw new Error('上一份備份狀態需先核對');
+      previous.setTrashed(true);
+      delete current.backupId;
+      dailyGoodsSave_(properties, current);
+    }
+    var prefix = day.slice(0, 4) + '年' + Number(day.slice(5, 7)) + '月報價資料';
+    var root = DriveApp.getFolderById(ARCHIVE_ROOT_FOLDER_ID);
+    var matches = root.getFoldersByName(prefix);
+    var folder = matches.hasNext() ? matches.next() : root.createFolder(prefix);
+    if (matches.hasNext()) throw new Error('找到重複的月份報價資料夾，請先核對');
+    var name = dailyGoodsFileName_(day);
+    var draft = folder.createFile(Utilities.newBlob(bytes, DAILY_GOODS_MIME, '待確認匯入 ' + day + ' ' + current.attempt + '.xlsx'));
+    current.backupId = draft.getId();
+    dailyGoodsSave_(properties, current);
+    return { ok: true, name: name, base64: Utilities.base64Encode(draft.getBlob().getBytes()) };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function dailyGoodsFileName_(day, time) {
+  return '商品分組價(行政每日更新價格) ' + Number(day.slice(5, 7)) + day.slice(8) +
+    (time ? ' ' + time : '') + '.xlsx';
 }
 
 function dailyGoodsState_(properties, day) {
@@ -74,7 +119,7 @@ function dailyGoodsPriceRows_(sheet) {
   return JSON.stringify(rows);
 }
 
-function dailyGoodsExport_(properties, day) {
+function dailyGoodsExport_(properties) {
   var sourceId = properties.getProperty('DAILY_GOODS_SOURCE_ID');
   var adminId = properties.getProperty('DAILY_GOODS_ADMIN_ID');
   if (!sourceId || !adminId) throw new Error('每日商品價格來源尚未設定');
@@ -92,11 +137,7 @@ function dailyGoodsExport_(properties, day) {
   if (dailyGoodsPriceRows_(source) !== latest || dailyGoodsPriceRows_(admin) !== latest) {
     throw new Error('匯出期間價格有變動，請重新執行');
   }
-  return {
-    ok: true,
-    name: '商品分組價(行政每日更新價格) ' + Number(day.slice(5, 7)) + day.slice(8) + '.xlsx',
-    base64: Utilities.base64Encode(bytes)
-  };
+  return bytes;
 }
 
 function checkDailyGoodsPriceReminder() {
@@ -115,7 +156,8 @@ function checkDailyGoodsPriceReminder() {
       waiting: '今天還沒按「菜價已經改好了」。',
       preparing: '已按「菜價已經改好了」，但價格尚未匯入。',
       uploading: '後台的價格匯入結果未確認，請先核對價格。隔天的到貨日尚未由小幫手開放。',
-      imported: '價格已匯入，但隔天的到貨日尚未確認開放。'
+      imported: '價格已匯入，但原始 Excel 尚未確認歸檔，隔天到貨日也尚未由小幫手開放。',
+      archived: '價格已匯入且 Excel 已備份，但隔天的到貨日尚未確認開放。'
     }[state.phase];
     if (!state.reminded) {
       MailApp.sendEmail({
@@ -157,4 +199,23 @@ function setupDailyGoodsPriceReminder() {
     return t.getHandlerFunction() === 'checkDailyGoodsPriceReminder';
   })) return;
   ScriptApp.newTrigger('checkDailyGoodsPriceReminder').timeBased().everyMinutes(5).create();
+}
+
+function finishDailyGoodsPriceCutover() {
+  var properties = PropertiesService.getScriptProperties();
+  var day = Utilities.formatDate(new Date(), DAILY_GOODS_ZONE, 'yyyy-MM-dd');
+  var state = dailyGoodsState_(properties, day);
+  if (state.phase !== 'done' || !state.backupId || !state.backupName) {
+    throw new Error('請先完成正式匯入、備份與隔天配送驗證');
+  }
+  var backup = DriveApp.getFileById(state.backupId);
+  if (backup.isTrashed() || backup.getName() !== state.backupName) throw new Error('找不到已確認的正式備份');
+  setupDailyGoodsPriceReminder();
+  ScriptApp.getProjectTriggers().forEach(function (trigger) {
+    var name = trigger.getHandlerFunction();
+    if (trigger.getEventType() === ScriptApp.EventType.CLOCK &&
+        (name === 'archiveDailyQuote' || name === 'retryPriceArchive')) {
+      ScriptApp.deleteTrigger(trigger);
+    }
+  });
 }
