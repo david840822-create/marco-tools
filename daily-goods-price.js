@@ -1,4 +1,4 @@
-/* 每日商品分組價：先匯入，再解除隔天的特殊休市。 */
+/* 每日商品分組價：備份實際匯入的 Excel，再解除隔天的特殊休市。 */
 (async function () {
   if (location.hostname !== 'supply-admin.super-marco.com') return;
   if (document.getElementById('mk-daily-goods-price')) return;
@@ -25,7 +25,10 @@
   frame.style.cssText = 'position:fixed;left:-12000px;top:0;width:1360px;height:950px;';
   let key, attempt, busy;
   close.onclick = () => { if (!busy) box.remove(); };
-  retry.onclick = run;
+  retry.onclick = () => {
+    if (retry.dataset.restart && !window.confirm('確定要重新匯入今天的分組價格並留存另一份備份？')) return;
+    run(retry.dataset.restart ? 'restart' : 'start');
+  };
 
   function findText(doc, selector, value) {
     return Array.from(doc.querySelectorAll(selector)).find(el => el.textContent.trim() === value);
@@ -175,10 +178,12 @@
     }
   }
 
-  async function run() {
+  async function run(action = 'start') {
     if (busy) return;
     busy = true;
     retry.hidden = true;
+    retry.textContent = '重試';
+    delete retry.dataset.restart;
     close.disabled = true;
     attempt = '';
     let step = '讀取每日更新紀錄';
@@ -186,22 +191,30 @@
       status.textContent = step + '…';
       key = localStorage.getItem('mk-price-key') || window.prompt('請輸入馬可小幫手的價格密碼');
       if (!key) throw new Error('請輸入價格密碼後再試');
-      const state = await request('start');
+      const state = await request(action);
       localStorage.setItem('mk-price-key', key);
       attempt = state.attempt;
       if (state.phase !== 'done') {
-        if (state.phase !== 'imported') {
+        if (state.phase === 'preparing') {
           step = '匯入分組價格';
-          status.textContent = '正在確認試算表同步，並下載 Excel 匯入…';
+          status.textContent = '正在確認試算表同步，準備 Excel 匯入及備份…';
           await importPrice(await request('export'));
         }
+        if (state.phase !== 'archived') {
+          step = '備份實際匯入的 Excel';
+          status.textContent = '分組價格已匯入，正在歸檔原始 Excel…';
+          await request('archived');
+        }
         step = '開放隔天到貨';
-        status.textContent = '分組價格已匯入，正在開放 ' + deliveryDay + ' 到貨…';
+        status.textContent = '分組價格已匯入、Excel 已備份，正在開放 ' + deliveryDay + ' 到貨…';
         await openDelivery();
         await request('done');
         attempt = '';
       }
-      status.textContent = '分組價格已匯入，' + deliveryDay + ' 到貨日已開放。';
+      status.textContent = '分組價格已匯入、原始 Excel 已備份，' + deliveryDay + ' 到貨日已開放。';
+      retry.textContent = '重新匯入今日價格';
+      retry.dataset.restart = 'true';
+      retry.hidden = false;
     } catch (error) {
       status.textContent = step + '：' + error.message;
       retry.hidden = false;

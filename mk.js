@@ -18,9 +18,9 @@
   if (old) { old.remove(); return; } // 再按一次書籤 = 關閉選單
 
   var ITEMS = [
-    { icon: '🥬', name: '菜價已經改好了', desc: '匯入最新分組價格，成功後開放隔天到貨', file: 'daily-goods-price.js' },
+    { icon: '🥬', name: '菜價已經改好了', desc: '匯入分組價格、備份 Excel，成功後開放隔天到貨', file: 'daily-goods-price.js' },
     { icon: '📋', name: '檢查待接單', desc: '檢查明天的待審核訂單有沒有備註，再一次接單', file: 'accept.js' },
-    { icon: '💲', name: '更新批次價格', desc: '建好批次後按：用今天的價格檔一鍵更新價格（17:00 後）', file: 'price.js' },
+    { icon: '💲', name: '更新批次價格', desc: '建好批次後按：使用今天匯入後的備份更新價格', file: 'price.js' },
     { icon: '🖨️', name: '產生出貨單', desc: '先自動分配車次，再依車號排序列印出貨明細', file: 'print.js' },
     { icon: '🔄', name: '自動匯入理貨結果', desc: '辦公室電腦開著：理貨裝箱按「全部確認回傳」後，自動匯入馬可（這個分頁要一直開著）', file: 'tally-import.js' },
     { icon: '☀️', name: '會計早上核對', desc: '今天到貨的訂單：重量、實價品、運費一次檢查；沒問題的可勾選改成已送達', file: 'morning.js' },
@@ -125,7 +125,7 @@
       note.style.cssText = 'padding:8px 12px;font-size:13px;line-height:1.45;cursor:pointer;border-top:1px solid #eee;' +
         (late ? 'background:#c62828;color:#fff;font-weight:700;' : 'background:#fff8e1;color:#8a5a00;');
       note.innerHTML = '⚠ 今天（' + mdLabel(st.today) + '）第一批 ' + todo[0].no + ' <b>還沒更新價格</b>' +
-        '<div style="font-weight:400;font-size:12px;margin-top:2px">' + (late ? '👉 點這裡馬上更新價格' : '價格檔約 17:00 產生，17:00 後記得更新（點這裡打開）') + '</div>';
+        '<div style="font-weight:400;font-size:12px;margin-top:2px">' + (late ? '👉 點這裡馬上更新價格' : '商品分組價格匯入並備份後即可更新（點這裡打開）') + '</div>';
       note.onclick = function () { var b = box.querySelector('.mk-menu-it[data-i="1"]'); if (b) b.click(); };
     } catch (e) {
       note.textContent = '（讀不到價格更新紀錄）';
