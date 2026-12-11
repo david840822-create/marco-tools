@@ -28,6 +28,13 @@ function doGet(e) {
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }
 
+function doPost(e) {
+  var out;
+  try { out = dailyGoodsPriceRequest_(JSON.parse(e.postData.contents)); }
+  catch (err) { out = { ok: false, error: String((err && err.message) || err) }; }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+}
+
 function priceFeed_(p) {
   /* 更新紀錄（只有批次編號和時間，不含價格）：不用密碼，讓每台電腦都能提醒 */
   if (p.action === 'status') { recordSeen_(p.seen, p.stop); return updateStatus_(); }
