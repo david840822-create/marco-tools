@@ -18,6 +18,7 @@
   if (old) { old.remove(); return; } // 再按一次書籤 = 關閉選單
 
   var ITEMS = [
+    { icon: '🥬', name: '菜價已經改好了', desc: '匯入最新分組價格，成功後開放隔天到貨', file: 'daily-goods-price.js' },
     { icon: '📋', name: '檢查待接單', desc: '檢查明天的待審核訂單有沒有備註，再一次接單', file: 'accept.js' },
     { icon: '💲', name: '更新批次價格', desc: '建好批次後按：用今天的價格檔一鍵更新價格（17:00 後）', file: 'price.js' },
     { icon: '🖨️', name: '產生出貨單', desc: '先自動分配車次，再依車號排序列印出貨明細', file: 'print.js' },
