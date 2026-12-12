@@ -5,38 +5,44 @@
 
   const api = 'https://script.google.com/macros/s/AKfycbwkph6A7dMEcndMv1WhczRhX0O0EIbZ3XPCgC4DUuAjybAHYP9zRkVJ9c_BN6jWUexW/exec';
   const mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
-  const dateParts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit'
-  }).formatToParts(new Date());
-  const part = name => dateParts.find(entry => entry.type === name).value;
-  const day = [part('year'), part('month'), part('day')].join('-');
-  const tomorrow = new Date(Date.parse(day + 'T00:00:00Z') + 86400000);
-  const deliveryDay = tomorrow.toISOString().slice(0, 10).replaceAll('-', '/');
-  const deliveryUrl = '/setting/delivery';
   const taipeiClock = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23'
   });
+  function taipeiNow() {
+    const { year, month, day, hour } = Object.fromEntries(taipeiClock.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+    return { day: [year, month, day].join('-'), hour: Number(hour) };
+  }
+  const day = taipeiNow().day;
+  const tomorrow = new Date(Date.parse(day + 'T00:00:00Z') + 86400000);
+  const defaultDelivery = tomorrow.toISOString().slice(0, 10);
+  const deliveryUrl = '/setting/delivery';
 
-  function requireAfternoon() {
-    const now = Object.fromEntries(taipeiClock.formatToParts(new Date()).map(({ type, value }) => [type, value]));
-    if ([now.year, now.month, now.day].join('-') !== day) throw new Error('日期已變更，請重新開啟馬可小幫手。');
-    if (Number(now.hour) < 12) throw new Error('請於台灣時間中午 12:00 後更新菜價及開放隔天到貨。');
+  function requireSameDay() {
+    if (taipeiNow().day !== day) throw new Error('日期已變更，請重新開啟馬可小幫手。');
   }
 
   const box = document.createElement('section');
   box.id = 'mk-daily-goods-price';
   box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:360px;max-width:90vw;background:white;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 30px #0004;padding:14px;font:14px/1.6 "Microsoft JhengHei",sans-serif;color:#222';
-  box.innerHTML = '<b>菜價已經改好了</b><p role="status" aria-live="polite"></p><button type="button" hidden>重試</button> <button type="button">關閉</button>';
+  box.innerHTML = '<b>確認匯入價格與開放到貨</b>' +
+    '<p>匯入今日分組價格並備份原始 Excel，成功後開放下列到貨日。</p>' +
+    '<label>到貨日 <input type="date" required></label> <button type="button">使用隔天</button>' +
+    '<p data-early hidden>目前是上午，請確認是否要提前開放到貨。</p>' +
+    '<p role="status" aria-live="polite"></p>' +
+    '<button type="button">確認匯入、備份並開放</button> <button type="button">取消</button>';
   document.body.appendChild(box);
-  const status = box.querySelector('p');
-  const [retry, close] = box.querySelectorAll('button');
+  const status = box.querySelector('[role=status]');
+  const selectedDate = box.querySelector('input[type=date]');
+  selectedDate.min = defaultDelivery;
+  selectedDate.value = defaultDelivery;
+  box.querySelector('[data-early]').hidden = taipeiNow().hour >= 12;
+  const [resetDate, submit, close] = box.querySelectorAll('button');
   const frame = document.createElement('iframe');
   frame.style.cssText = 'position:fixed;left:-12000px;top:0;width:1360px;height:950px;';
   let key, attempt, busy;
   close.onclick = () => { if (!busy) box.remove(); };
-  retry.onclick = () => {
-    run(retry.dataset.restart ? 'restart' : 'start');
-  };
+  resetDate.onclick = () => { selectedDate.value = defaultDelivery; };
+  submit.onclick = () => run(submit.dataset.restart ? 'restart' : 'start');
 
   function findText(doc, selector, value) {
     return Array.from(doc.querySelectorAll(selector)).find(el => el.textContent.trim() === value);
@@ -131,7 +137,7 @@
     return new Set(input.value.match(/\b\d{4}\/\d{2}\/\d{2}\b/g) || []);
   }
 
-  async function openDelivery() {
+  async function openDelivery(deliveryDay, target) {
     const doc = await page(deliveryUrl, () => deliveryInput(frame.contentDocument));
     const input = deliveryInput(doc);
     const previous = closedDates(input);
@@ -139,16 +145,21 @@
     input.focus();
     if (!doc.querySelector('[role=dialog] .rmdp-calendar')) input.click();
     const popup = await waitFor(() => doc.querySelector('[role=dialog] .rmdp-calendar'), '找不到特殊休市月曆');
-    const month = new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'UTC' }).format(tomorrow);
-    const onMonth = () => popup.querySelector('.rmdp-header-values')?.textContent.trim() === month + ',' + tomorrow.getUTCFullYear();
-    if (!onMonth()) {
+    const monthFormatter = new Intl.DateTimeFormat('en-US', { month: 'long', timeZone: 'UTC' });
+    const monthKey = date => monthFormatter.format(date) + ',' + date.getUTCFullYear();
+    const shownMonth = () => popup.querySelector('.rmdp-header-values')?.textContent.trim();
+    const targetMonth = monthKey(target);
+    const calendarMonths = (target.getUTCFullYear() - Number(day.slice(0, 4))) * 12 + target.getUTCMonth() - (Number(day.slice(5, 7)) - 1);
+    for (let month = 0; shownMonth() !== targetMonth && month < calendarMonths; month++) {
+      const previousMonth = shownMonth();
       const next = popup.querySelector('.rmdp-arrow-container.rmdp-right:not(.disabled)');
-      if (!next) throw new Error('找不到隔天的月份');
+      if (!next) throw new Error('找不到所選到貨日的月份');
       next.click();
-      await waitFor(onMonth, '無法確認月曆月份', 3000);
+      await waitFor(() => shownMonth() && shownMonth() !== previousMonth, '無法確認月曆月份', 3000);
     }
-    const date = findText(doc, '[role=dialog] .rmdp-day-picker .rmdp-day.rmdp-selected:not(.rmdp-deactive):not(.rmdp-disabled) > span', String(tomorrow.getUTCDate()));
-    if (!date) throw new Error('找不到已關閉的隔天日期');
+    if (shownMonth() !== targetMonth) throw new Error('無法確認所選到貨日的月份');
+    const date = findText(doc, '[role=dialog] .rmdp-day-picker .rmdp-day.rmdp-selected:not(.rmdp-deactive):not(.rmdp-disabled) > span', String(target.getUTCDate()));
+    if (!date) throw new Error('找不到已關閉的到貨日期');
     date.click();
     previous.delete(deliveryDay);
     const matches = () => {
@@ -159,7 +170,7 @@
     findText(doc, 'h6, h5, h4, h3, h2, h1', '配送設置').click();
     const save = findText(doc, 'button', '儲存');
     if (!save || save.disabled) throw new Error('找不到可用的儲存按鈕');
-    requireAfternoon();
+    requireSameDay();
     save.click();
     // Reopen in a separate iframe so the check reads persisted values, not form state.
     const check = document.createElement('iframe');
@@ -181,7 +192,7 @@
         if (!persistedInput) return false;
         const dates = closedDates(persistedInput);
         return dates.size === previous.size && [...previous].every(value => dates.has(value));
-      }, '重新讀取後，無法確認隔天的到貨日已開放');
+      }, '重新讀取後，無法確認所選的到貨日已開放');
     } finally {
       check.remove();
     }
@@ -190,23 +201,22 @@
   async function run(action = 'start') {
     if (busy) return;
     try {
-      requireAfternoon();
+      requireSameDay();
     } catch (error) {
       status.textContent = error.message;
-      retry.hidden = false;
       return;
     }
-    const updateLabel = action === 'restart' ? '重新匯入' : '匯入';
-    if (!window.confirm('確認' + updateLabel + '今日分組價格、備份 Excel，並開放 ' + deliveryDay + ' 到貨？')) {
-      status.textContent = '已取消。要繼續時請重新確認。';
-      retry.hidden = false;
+    if (!selectedDate.reportValidity()) return;
+    const chosenDate = selectedDate.value;
+    const target = new Date(chosenDate + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(chosenDate) || !Number.isFinite(target.getTime()) ||
+        target.toISOString().slice(0, 10) !== chosenDate || chosenDate < defaultDelivery) {
+      status.textContent = '請選擇隔天或之後的有效到貨日期。';
       return;
     }
+    const deliveryDay = chosenDate.replaceAll('-', '/');
     busy = true;
-    retry.hidden = true;
-    retry.textContent = '重試';
-    delete retry.dataset.restart;
-    close.disabled = true;
+    for (const control of [selectedDate, resetDate, submit, close]) control.disabled = true;
     attempt = '';
     let step = '讀取每日更新紀錄';
     try {
@@ -214,6 +224,7 @@
       key = localStorage.getItem('mk-price-key') || window.prompt('請輸入馬可小幫手的價格密碼');
       if (!key) throw new Error('請輸入價格密碼後再試');
       const state = await request(action);
+      delete submit.dataset.restart;
       localStorage.setItem('mk-price-key', key);
       attempt = state.attempt;
       if (state.phase !== 'done') {
@@ -227,31 +238,29 @@
           status.textContent = '分組價格已匯入，正在歸檔原始 Excel…';
           await request('archived');
         }
-        step = '開放隔天到貨';
+        step = '開放所選到貨日';
         status.textContent = '分組價格已匯入、Excel 已備份，正在開放 ' + deliveryDay + ' 到貨…';
-        await openDelivery();
+        await openDelivery(deliveryDay, target);
         await request('done');
         attempt = '';
         status.textContent = '分組價格已匯入、原始 Excel 已備份，' + deliveryDay + ' 到貨日已開放。';
       } else {
         await page(deliveryUrl, () => deliveryInput(frame.contentDocument));
         status.textContent = closedDates(deliveryInput(frame.contentDocument)).has(deliveryDay)
-          ? '今日已有匯入及備份紀錄，' + deliveryDay + ' 目前休市。如要開放，請選「重新匯入今日價格」。'
+          ? '今日已有匯入及備份紀錄，' + deliveryDay + ' 目前休市。如要開放，請重新確認匯入及開放。'
           : '今日已有匯入及備份紀錄，' + deliveryDay + ' 到貨日已開放。';
       }
-      retry.textContent = '重新匯入今日價格';
-      retry.dataset.restart = 'true';
-      retry.hidden = false;
+      submit.textContent = '確認重新匯入、備份並開放';
+      submit.dataset.restart = 'true';
+      close.textContent = '關閉';
     } catch (error) {
       status.textContent = step + '：' + error.message;
-      retry.hidden = false;
+      if (!submit.dataset.restart) submit.textContent = '確認重試';
     } finally {
       frame.remove();
       if (attempt) await request('release').catch(() => {});
-      close.disabled = false;
+      for (const control of [selectedDate, resetDate, submit, close]) control.disabled = false;
       busy = false;
     }
   }
-
-  await run();
 })();
