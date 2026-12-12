@@ -106,10 +106,8 @@ function dailyGoodsSave_(properties, state) {
   properties.setProperty(DAILY_GOODS_STATE, JSON.stringify(state));
 }
 
-function dailyGoodsPriceRows_(sheet) {
-  if (!sheet || sheet.getLastRow() < 2 || sheet.getMaxColumns() < 31) throw new Error('找不到完整的定價資料');
-  var rows = sheet.getRange(1, 1, sheet.getLastRow(), 31).getValues();
-  while (rows.length > 1 && rows[rows.length - 1].every(function (v) { return v === ''; })) rows.pop();
+function dailyGoodsPriceRows_(bytes, sheetName) {
+  var rows = readXlsxSheet_(Utilities.newBlob(bytes, DAILY_GOODS_MIME), sheetName, 31);
   if (rows.length < 2 || rows[0][0] !== '商品ID' || rows[0][8] !== '分組價-一般價' ||
       rows.some(function (row) {
         return row.slice(0, 13).some(function (v) {
@@ -123,20 +121,23 @@ function dailyGoodsExport_(properties) {
   var sourceId = properties.getProperty('DAILY_GOODS_SOURCE_ID');
   var adminId = properties.getProperty('DAILY_GOODS_ADMIN_ID');
   if (!sourceId || !adminId) throw new Error('每日商品價格來源尚未設定');
-  var source = SpreadsheetApp.openById(sourceId).getSheetByName('分組價');
-  var admin = SpreadsheetApp.openById(adminId).getSheetByName('定價');
-  var latest = dailyGoodsPriceRows_(source);
-  if (dailyGoodsPriceRows_(admin) !== latest) {
+  var latest = dailyGoodsPriceRows_(dailyGoodsWorkbook_(sourceId), '分組價');
+  var bytes = dailyGoodsWorkbook_(adminId);
+  if (dailyGoodsPriceRows_(bytes, '定價') !== latest) {
     throw new Error('行政版的定價還沒同步，請稍後再按一次');
   }
-  var url = 'https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(adminId) +
-    '/export?mimeType=' + encodeURIComponent(DAILY_GOODS_MIME);
+  if (dailyGoodsPriceRows_(dailyGoodsWorkbook_(sourceId), '分組價') !== latest) {
+    throw new Error('匯出期間價格有變動，請重新執行');
+  }
+  return bytes;
+}
+
+function dailyGoodsWorkbook_(id) {
+  // Use the authorized Sheets-to-Excel export used by the quote archive.
+  var url = 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(id) + '/export?format=xlsx';
   var response = UrlFetchApp.fetch(url, { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() } });
   var bytes = response.getContent();
   if (bytes.length < 4 || bytes[0] !== 80 || bytes[1] !== 75) throw new Error('Google 未傳回有效的 Excel');
-  if (dailyGoodsPriceRows_(source) !== latest || dailyGoodsPriceRows_(admin) !== latest) {
-    throw new Error('匯出期間價格有變動，請重新執行');
-  }
   return bytes;
 }
 
