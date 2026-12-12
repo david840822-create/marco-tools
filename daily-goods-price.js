@@ -13,6 +13,15 @@
   const tomorrow = new Date(Date.parse(day + 'T00:00:00Z') + 86400000);
   const deliveryDay = tomorrow.toISOString().slice(0, 10).replaceAll('-', '/');
   const deliveryUrl = '/setting/delivery';
+  const taipeiClock = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23'
+  });
+
+  function requireAfternoon() {
+    const now = Object.fromEntries(taipeiClock.formatToParts(new Date()).map(({ type, value }) => [type, value]));
+    if ([now.year, now.month, now.day].join('-') !== day) throw new Error('日期已變更，請重新開啟馬可小幫手。');
+    if (Number(now.hour) < 12) throw new Error('請於台灣時間中午 12:00 後更新菜價及開放隔天到貨。');
+  }
 
   const box = document.createElement('section');
   box.id = 'mk-daily-goods-price';
@@ -26,7 +35,6 @@
   let key, attempt, busy;
   close.onclick = () => { if (!busy) box.remove(); };
   retry.onclick = () => {
-    if (retry.dataset.restart && !window.confirm('確定要重新匯入今天的分組價格並留存另一份備份？')) return;
     run(retry.dataset.restart ? 'restart' : 'start');
   };
 
@@ -151,6 +159,7 @@
     findText(doc, 'h6, h5, h4, h3, h2, h1', '配送設置').click();
     const save = findText(doc, 'button', '儲存');
     if (!save || save.disabled) throw new Error('找不到可用的儲存按鈕');
+    requireAfternoon();
     save.click();
     // Reopen in a separate iframe so the check reads persisted values, not form state.
     const check = document.createElement('iframe');
@@ -180,6 +189,19 @@
 
   async function run(action = 'start') {
     if (busy) return;
+    try {
+      requireAfternoon();
+    } catch (error) {
+      status.textContent = error.message;
+      retry.hidden = false;
+      return;
+    }
+    const updateLabel = action === 'restart' ? '重新匯入' : '匯入';
+    if (!window.confirm('確認' + updateLabel + '今日分組價格、備份 Excel，並開放 ' + deliveryDay + ' 到貨？')) {
+      status.textContent = '已取消。要繼續時請重新確認。';
+      retry.hidden = false;
+      return;
+    }
     busy = true;
     retry.hidden = true;
     retry.textContent = '重試';
@@ -210,8 +232,13 @@
         await openDelivery();
         await request('done');
         attempt = '';
+        status.textContent = '分組價格已匯入、原始 Excel 已備份，' + deliveryDay + ' 到貨日已開放。';
+      } else {
+        await page(deliveryUrl, () => deliveryInput(frame.contentDocument));
+        status.textContent = closedDates(deliveryInput(frame.contentDocument)).has(deliveryDay)
+          ? '今日已有匯入及備份紀錄，' + deliveryDay + ' 目前休市。如要開放，請選「重新匯入今日價格」。'
+          : '今日已有匯入及備份紀錄，' + deliveryDay + ' 到貨日已開放。';
       }
-      status.textContent = '分組價格已匯入、原始 Excel 已備份，' + deliveryDay + ' 到貨日已開放。';
       retry.textContent = '重新匯入今日價格';
       retry.dataset.restart = 'true';
       retry.hidden = false;
