@@ -321,8 +321,9 @@ function TL_sendReminder_(testOnlyMe, now) {
   if (noErrDay) sections.push({ title: '⚠️ ' + checkWhen + '一筆疏失紀錄都沒有', items: [
     '疏失每天都會有（只有週日休息不算）。請負責登記的人確認：是真的沒有疏失，還是還沒 key in？',
     '還沒登記的，請馬上用記錄小幫手或直接填進疏失記錄表格。'] });
-  if (unclaimed.length) sections.push({ title: '🔴 疏失還沒人認領：' + unclaimed.length + ' 件（請相關的人到表格選自己名字認領）', items: unclaimed.map(errLine) });
-  if (noRecord.length) sections.push({ title: '⚠️ 按了結案但沒寫處理紀錄：' + noRecord.length + ' 件', items: noRecord.map(errLine) });
+  // 2026-12-14 擁有者要求：疏失清單照日期排（舊的在上面），同一天同一個客戶排在一起，看得出哪個客戶哪天出了什麼問題
+  if (unclaimed.length) sections.push({ title: '🔴 疏失還沒人認領：' + unclaimed.length + ' 件（請相關的人到表格選自己名字認領）', groups: TL_groupErr_(unclaimed) });
+  if (noRecord.length) sections.push({ title: '⚠️ 按了結案但沒寫處理紀錄：' + noRecord.length + ' 件', groups: TL_groupErr_(noRecord) });
   if (csOpen.length) sections.push({ title: '🔴 客服・採購交接還沒人接：' + csOpen.length + ' 件（採購、報價、詢價、詢品等，請負責的人到表格接手）', items: csOpen.map(csLine) });
 
   var link = 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + err.getSheetId();
@@ -338,7 +339,17 @@ function TL_sendReminder_(testOnlyMe, now) {
   sections.forEach(function (s) {
     text.push(s.title);
     html.push('<p style="margin:14px 0 4px"><b>' + TL_esc_(s.title) + '</b></p>');
-    if (s.items.length) {
+    if (s.groups) {
+      s.groups.forEach(function (g) {
+        text.push(g.head);
+        html.push('<p style="margin:8px 0 2px 12px"><b>' + TL_esc_(g.head) + '</b></p><ul style="margin:0">');
+        g.items.forEach(function (it) {
+          text.push('・' + it.cust + '：' + it.text);
+          html.push('<li><b>' + TL_esc_(it.cust) + '</b>：' + TL_esc_(it.text) + '</li>');
+        });
+        html.push('</ul>');
+      });
+    } else if (s.items.length) {
       html.push('<ul style="margin:0">');
       s.items.forEach(function (it) { text.push('・' + it); html.push('<li>' + TL_esc_(it) + '</li>'); });
       html.push('</ul>');
@@ -349,6 +360,42 @@ function TL_sendReminder_(testOnlyMe, now) {
   html.push('<p style="margin-top:16px">細節請看表格：<a href="' + link + '">部門交接-每週待辦事項</a></p>');
 
   MailApp.sendEmail({ to: to, subject: subject, body: text.join('\n'), htmlBody: html.join(''), name: '記錄表提醒' });
+}
+
+// 疏失清單分組：照日期（舊→新），同一天再照客戶排；同一天同一個客戶的問題併成一行
+function TL_groupErr_(rows) {
+  var NO_CUST = '（沒有客戶）';
+  var byDay = {};
+  rows.forEach(function (v) {
+    var k = TL_dayKey_(v[TL_E.DATE]) || '（沒有日期）';
+    var c = String(v[TL_E.CUST] || '').trim() || NO_CUST;
+    byDay[k] = byDay[k] || {};
+    (byDay[k][c] = byDay[k][c] || []).push(v);
+  });
+  return Object.keys(byDay).sort().map(function (k) {
+    var custs = Object.keys(byDay[k]).sort(function (a, b) {
+      if (a === NO_CUST) return 1;
+      if (b === NO_CUST) return -1;
+      return a.localeCompare(b, 'zh-Hant');
+    });
+    return { head: TL_dayHead_(k), items: custs.map(function (c) {
+      return { cust: c, text: byDay[k][c].map(TL_errBrief_).join('；') };
+    }) };
+  });
+}
+
+// 'yyyy/MM/dd' → '12/8（週一）'
+function TL_dayHead_(k) {
+  var m = String(k).match(/^(\d{4})\/(\d{2})\/(\d{2})$/);
+  if (!m) return String(k);
+  var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  return Number(m[2]) + '/' + Number(m[3]) + '（週' + '日一二三四五六'.charAt(d.getDay()) + '）';
+}
+
+function TL_errBrief_(v) {
+  var s = v[TL_E.WHAT].toString().replace(/\s+/g, ' ').trim();
+  if (s.length > 45) s = s.slice(0, 45) + '…';
+  return s + (v[TL_E.TYPE] ? '［' + v[TL_E.TYPE] + '］' : '');
 }
 
 function TL_recipients_(ss) {
