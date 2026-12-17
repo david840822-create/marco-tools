@@ -27,13 +27,14 @@ ChatGPT 只當「一支筆」：行政在 ChatGPT 講事情（可以附照片）
 
 | 工具 | 呼叫方式 | 回傳 |
 |---|---|---|
-| getInfo | GET `?action=info&key=【密碼】` | `{ok, customers:[{name,status}], errTypes:[…], csTypes:[…]}` |
+| getInfo | GET `?action=info&key=【密碼】` | `{ok, customers:[{name,status}], errTypes:[…], csTypes:[…], depts:[責任部門…]}` |
 | addRecord | POST JSON `{key, table:"疏失"或"客服", customer, type, what, handled, date, openaiFileIdRefs:[{name, download_link}]}` | `{ok:true, table:"疏失記錄表格"或"客服交接記錄表格", row, link, photos, missing:[…], typeIgnored}`；失敗 `{ok:false, error}` |
 | addRecords（一次好幾筆，2026-12-14 加） | POST JSON `{key, items:[每一筆跟 addRecord 一樣（不用再放 key），各自帶自己的 openaiFileIdRefs]}`，最多 30 筆。外掛那邊照片參數放最上層（`openaiFileIdRefs`＋`photoItem`：每張照片是第幾筆），由外掛分到各筆再送 | `{ok, count, results:[每筆的結果，順序跟 items 一樣]}`；`ok` 是「全部成功」，有一筆失敗就看那筆的 error |
 | getRow（補照片前確認，2026-12-14 加） | GET `?action=row&key=【密碼】&table=疏失&row=N` | `{ok, table, row, date, customer, type, what, handled, photos}` |
 | addPhoto（補照片，2026-12-14 加） | POST JSON `{key, action:"photo", table:"疏失"或"客服", row:N, openaiFileIdRefs:[…]}` | `{ok, table, row, added, photos(這列現在總共幾張), link}` |
 
 - `handled`＝**當下怎麼處理（含成本損失）**，只有疏失表有，寫進 G 欄（2026-12-14 起 G 欄是藍色、登記的人填）。客服表沒有這欄，會忽略。
+- `dept`＝**責任部門**（2026-12-17 加，選填，只有疏失表）：要跟 getInfo 的 depts 一樣。填了就直接指派負責人，回傳 `dept`、`owner`（可能兩個人，空白＝還沒指派）。沒給就用類型判斷，判斷不出來 `missing` 會有「責任部門」。
 - `missing`＝這筆還空著的欄位（客戶、疏失類型／類型、當下怎麼處理）。照樣寫入，回給本人提醒「之後到表格補」。
 - 任何 POST 加 `dry:true` ＝試跑：只回會寫到哪一列、缺什麼，**不寫入、不存照片**。測試一律用這個，不要在正式表格寫假資料。
 

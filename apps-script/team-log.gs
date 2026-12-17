@@ -49,7 +49,10 @@ var TL = {
   ERR_TYPES: ['數量錯', '品項錯', '秤重錯', '漏送、少送', '送錯客戶', '價格、報價錯', '品質不良',
     '延遲送達', '單據或系統登打錯', '採購問題（缺貨、叫錯貨）', '其他'],
   DEPTS: ['採購', '行政', '生產（理貨）', '物流', '會計', '客服', '業務', '門市', '外部（廠商、客人）', '待確認'],
-  ERR_STAGES: ['處理中', '結案', '退回重做', '不用處理'],
+  ERR_STAGES: ['處理中', '結案', '不是我的', '退回重做', '不用處理'],
+  NOT_MINE: '不是我的',
+  UNSURE: '待確認',       // 這個「部門」的負責人＝最後決定的人（第二次被退、不知道給誰）
+  QUALITY: '品質不良',    // 這個類型每天 08:00 另外寄一封給採購負責人
   CS_TYPES: ['採購', '報價', '詢價', '詢品', '其他'],
   CS_STAGES: ['處理中', '等客人或廠商回覆', '已完成（已回覆客人）'],
   CS_DONE: '已完成（已回覆客人）',
@@ -63,27 +66,31 @@ var TL = {
 // 疏失記錄表格 欄位（順序＝A、B、C…）
 var TL_ERR_COLS = [
   { h: '日期', w: 95, who: 'in', date: true, note: '打了「發生什麼事」會自動填今天；也可以點兩下自己選日期。' },
-  { h: '進度（自動）', w: 170, who: 'auto', note: '自動顯示，不用填也不要改：\n🔴 還沒人認領\n🟡 某某 處理中\n🔁 某某 退回重做\n🟢 已結案\n⚠️ 結案但沒寫處理紀錄' },
+  { h: '進度（自動）', w: 170, who: 'auto', note: '自動顯示，不用填也不要改：\n🔴 還沒指派（沒選責任部門）\n🟡 某某 處理中\n🙋 某某 說不是他的\n🔁 某某 退回重做\n🟢 已結案\n⚠️ 結案但沒寫處理紀錄' },
   { h: '發生什麼事', w: 280, who: 'in', wrap: true, note: '直接寫客訴或疏失內容。\n例：客人來電說少送 2 箱高麗菜。' },
   { h: '圖片', w: 130, who: 'in', note: '放照片：點這格 →「插入」→「圖片」→「將圖片插入儲存格」。\n也可以貼相片連結。' },
   { h: '客戶', w: 130, who: 'in', wrap: true, note: '可以打字搜尋；名單裡沒有的客戶直接打名字也可以。' },
   { h: '疏失類型', w: 120, who: 'in', note: '知道就選；不確定先留空，處理的人再補。' },
   // 2026-12-14 擁有者要求：「當下怎麼處理」是行政登記時就要寫的（交接給後面處理的人），改成藍色、放在疏失類型後面
   { h: '當下怎麼處理（含成本損失）', w: 220, who: 'in', wrap: true, note: '登記的人寫：當下怎麼處理、有沒有成本損失，交接給後面處理的人。\n例：隔天補送 2 箱（多跑一趟）；折讓 300 元；客人說不用補、扣帳。' },
-  { h: '認領人', w: 90, who: 'do', note: '要處理這件的人，選自己的名字。\n選了之後進度會變「某某 處理中」。' },
-  { h: '處理階段', w: 100, who: 'do', note: '處理中 → 結案。\n結案前一定要有「當下怎麼處理」和「改善做法」，不然會變紅、也不會收起來。\n不用處理的選「不用處理」。\n開會覺得不行就改「退回重做」。' },
+  // 2026-12-17 擁有者要求：不要再等人認領，登記時就照責任部門直接指派
+  { h: '負責人', w: 90, who: 'do', note: '照「責任部門」自動指派，要負責處理、追蹤到結案。\n兩個人的：其中一個處理、結案就好。\n不是你的：「處理階段」選「不是我的」，再到最右邊填原因、應該給哪個部門。' },
+  { h: '處理階段', w: 100, who: 'do', note: '處理中 → 結案。\n結案前一定要有「當下怎麼處理」和「改善做法」，不然會變紅、也不會收起來。\n不用處理的選「不用處理」。\n不是你的選「不是我的」。\n開會覺得不行就改「退回重做」。' },
   { h: '為什麼會發生', w: 180, who: 'do', wrap: true, note: '原因。例：裝箱時沒有再點一次箱數。' },
-  { h: '責任部門', w: 110, who: 'do', note: '這件是哪個部門的問題。不確定選「待確認」。' },
+  { h: '責任部門', w: 110, who: 'do', note: '這件是哪個部門的問題。登記時就會填；空白的話選了部門，系統就自動指派負責人。\n不確定選「待確認」。\n已經有負責人以後，改這格不會換人；要換人請用「不是我的」。' },
   { h: '責任人', w: 90, who: 'do', note: '誰的問題。不確定選「待確認」，之後再補。' },
   { h: '改善做法（要調整的流程／規則）', w: 220, who: 'do', wrap: true, note: '以後怎麼避免。例：裝箱後由組長再點一次箱數。\n每週開會會一起看這一欄。' },
   { h: '結案日期（自動）', w: 95, who: 'auto', date: true, note: '選「結案」後自動填。' },
-  { h: '開會意見', w: 180, who: 'meet', wrap: true, note: '每週開會時填。\n覺得處理不對：寫原因，並把「處理階段」改成「退回重做」。' }
+  { h: '開會意見', w: 180, who: 'meet', wrap: true, note: '每週開會時填。\n覺得處理不對：寫原因，並把「處理階段」改成「退回重做」。' },
+  { h: '不是我的：原因', w: 180, who: 'do', wrap: true, note: '「處理階段」選「不是我的」時填：為什麼不是你的。\n例：查過出貨紀錄，出門前是好的，是路上壓到。' },
+  { h: '不是我的：應該給哪個部門', w: 120, who: 'do', note: '原因和部門都填了，系統就會轉過去、寄信通知對方。\n同一件第二次被退，會交給最後決定的人。' },
+  { h: '轉派紀錄（自動）', w: 220, who: 'auto', wrap: true, note: '自動記錄：哪天、從誰轉給誰、為什麼。' }
 ];
 
 // 客服交接記錄表格 欄位
 // 疏失記錄表格 每一欄在第幾格（從 0 算；跟上面 TL_ERR_COLS 的順序一樣）
 var TL_E = { DATE: 0, STATUS: 1, WHAT: 2, PHOTO: 3, CUST: 4, TYPE: 5, HANDLED: 6, WHO: 7, STAGE: 8,
-  WHY: 9, DEPT: 10, BLAME: 11, IMPROVE: 12, CLOSED: 13, MEET: 14 };
+  WHY: 9, DEPT: 10, BLAME: 11, IMPROVE: 12, CLOSED: 13, MEET: 14, NM_WHY: 15, NM_DEPT: 16, LOG: 17 };
 
 var TL_CS_COLS = [
   { h: '日期', w: 95, who: 'in', date: true, note: '打了「客人要什麼」會自動填今天；也可以點兩下自己選日期。' },
@@ -135,21 +142,34 @@ function TL_isOldErrLayout_(sh) {
   return h[6] === '認領人' && String(h[11] || '').indexOf('當下怎麼處理') === 0;
 }
 
+// 2026-12-17：右邊多三欄（不是我的：原因、應該給哪個部門、轉派紀錄），還沒加就要更新
+function TL_needRouteCols_(sh) {
+  if (sh.getMaxColumns() < TL_ERR_COLS.length) return true;
+  return sh.getRange(2, TL_E.LOG + 1).getDisplayValue() !== TL_ERR_COLS[TL_E.LOG].h;
+}
+
 function TL_migrateErrLayout_(ss) {
   var sh = ss.getSheetByName(TL.ERR);
-  if (!sh || !TL_isOldErrLayout_(sh)) return false;
+  if (!sh || !(TL_isOldErrLayout_(sh) || TL_needRouteCols_(sh))) return false;
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) return false;
   try {
-    if (!TL_isOldErrLayout_(sh)) return false; // 別的程式剛剛搬好了
-    sh.getRange(1, 2, 1, sh.getMaxColumns() - 1).breakApart(); // 第 1 列說明是合併儲存格，先拆開才能搬欄
-    sh.moveColumns(sh.getRange('L1'), 7);                      // L 整欄搬到 G 前面（認領人以後往右一格）
+    var isOld = TL_isOldErrLayout_(sh);
+    if (!isOld && !TL_needRouteCols_(sh)) return false; // 別的程式剛剛搬好了
+    var widths = [];
+    if (isOld) {
+      sh.getRange(1, 2, 1, sh.getMaxColumns() - 1).breakApart(); // 第 1 列說明是合併儲存格，先拆開才能搬欄
+      sh.moveColumns(sh.getRange('L1'), 7);                      // L 整欄搬到 G 前面（負責人以後往右一格）
+    } else {
+      for (var c = 1; c <= Math.min(sh.getMaxColumns(), 15); c++) widths.push(sh.getColumnWidth(c)); // 大家調過的欄寬留著
+    }
     SpreadsheetApp.flush();
     var lists = TL_setupLists_(ss);
     TL_setupErr_(ss, lists);   // 重寫表頭、顏色、說明、下拉選單、進度公式
+    widths.forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
     TL_setupWeek_(ss);         // 每週盤點的公式跟著新欄位
     SpreadsheetApp.flush();
-    console.log('疏失記錄表格：當下怎麼處理 已搬到 G 欄');
+    console.log('疏失記錄表格：欄位已更新');
     return true;
   } finally {
     lock.releaseLock();
@@ -176,6 +196,7 @@ function TL_onEdit(e) {
       var m = (name === TL.ERR) ? TL_processErrRow_(sh, r) : TL_processCsRow_(sh, r);
       if (m) msgs.push(m);
     }
+    if (name === TL.ERR) msgs = msgs.concat(TL_routeAfterEdit_(e.source, sh, r0, r1)); // 指派負責人、處理「不是我的」
     if (name === TL.ERR) { var sorted = TL_sortAfterEdit_(sh, r0, r1); if (sorted) msgs.push(sorted); }
     if (msgs.length) {
       try { e.source.toast(msgs.join('\n'), '記錄表', 6); } catch (x) { /* 沒辦法顯示就算了 */ }
@@ -249,6 +270,136 @@ function TL_applyHide_(sh) {
     if (closed && start < 0) start = i;
     if (!closed && start >= 0) { sh.hideRows(TL.FIRST + start, i - start); start = -1; }
   }
+}
+
+/* ================= 指派負責人（疏失記錄表格） =================
+ * 2026-12-17 擁有者要求：不要再等人認領，照責任部門直接指派；不是他的再選「不是我的」轉出去。
+ * 哪個部門給誰：「下拉選單設定」分頁 G 欄（跟 B 欄的部門同一列；兩個人用「、」隔開）。公開版程式不寫人名。
+ * 規則：
+ *   - 負責人空白＋有責任部門 → 填那個部門的負責人。
+ *   - 責任部門也空白 → 用類型判斷（只判斷有把握的：數量錯、登打錯、採購問題、品質不良），其他的請登記的人選部門。
+ *   - 「不是我的」＋原因＋部門都有 → 第一次直接轉過去；第二次（或那個部門沒有負責人）交給「待確認」的負責人決定。
+ *   - 已經有負責人的，只改「責任部門」不會換人（處理的人查清楚後會更正部門）；
+ *     例外：被退件、等「待確認」負責人決定的，選了部門就轉過去。 */
+function TL_names_(s) {
+  return String(s || '').split(/[、,，\/]/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+}
+
+function TL_deptOwners_(ss) {
+  var sh = ss.getSheetByName(TL.LISTS), map = {};
+  if (!sh || sh.getMaxColumns() < 7) return map;
+  sh.getRange(2, 1, 59, 7).getValues().forEach(function (v) {
+    var d = String(v[1]).trim(), who = TL_names_(v[6]).join('、');
+    if (d && who) map[d] = who;
+  });
+  return map;
+}
+
+// 用類型（品質不良再看內容）猜部門；沒把握回 ''
+function TL_guessDept_(type, what) {
+  type = String(type || ''); what = String(what || '');
+  if (type === '數量錯') return '生產（理貨）';
+  if (type === '單據或系統登打錯') return '行政';
+  if (type.indexOf('採購問題') === 0) return '採購';
+  if (type === TL.QUALITY) {
+    if (/切開|內部|裡面|黑心|過熟|蟲/.test(what)) return '採購';            // 外表看不出來的
+    if (/壓|撞|破|損壞|表面|表皮|外觀|爛/.test(what)) return '生產（理貨）'; // 一看就知道、出貨前沒挑出來的
+    return '採購';
+  }
+  return '';
+}
+
+// 處理一列（會直接寫進表格、也會改 v）。回 {msg, mail}；沒事回 null。force：寄信前整批補，不等「當下怎麼處理」填完
+function TL_routeRow_(sh, r, v, owners, force) {
+  if (v[TL_E.WHAT] === '' || v[TL_E.STAGE] === '結案' || TL_isClosed_(TL.ERR, v)) return null;
+  var set = function (c, x) { sh.getRange(r, c + 1).setValue(x); v[c] = x; };
+  var boss = owners[TL.UNSURE] || '';
+  if (v[TL_E.STAGE] === TL.NOT_MINE) {
+    var to = String(v[TL_E.NM_DEPT]).trim(), why = String(v[TL_E.NM_WHY]).trim();
+    if (!why || !to) return { msg: '第 ' + r + ' 列「不是我的」：請到最右邊填' + (why ? '' : '原因') + (!why && !to ? '、' : '') + (to ? '' : '應該給哪個部門') + '，填完才會轉出去。' };
+    if (to === v[TL_E.DEPT]) return { msg: '第 ' + r + ' 列：本來就是「' + to + '」，請選別的部門。' };
+    var direct = v[TL_E.LOG] === '' && to !== TL.UNSURE && !!owners[to];
+    var next = direct ? owners[to] : boss;
+    if (!next) return { msg: '第 ' + r + ' 列：「' + to + '」還沒設定負責人，轉不出去。' };
+    var from = String(v[TL_E.WHO]) || '（沒有負責人）';
+    var line = TL_today_().slice(5) + ' ' + from + ' → ' + next + '：' + why + (direct || to === TL.UNSURE ? '' : '（認為應該給「' + to + '」，請決定）');
+    set(TL_E.LOG, (v[TL_E.LOG] ? v[TL_E.LOG] + '\n' : '') + line);
+    set(TL_E.DEPT, direct ? to : TL.UNSURE);
+    set(TL_E.WHO, next);
+    set(TL_E.STAGE, '處理中');
+    set(TL_E.NM_WHY, '');
+    set(TL_E.NM_DEPT, '');
+    return { msg: '第 ' + r + ' 列已轉給 ' + next + '，並寄信通知。', mail: { to: next, v: v.slice(), line: line, decide: !direct } };
+  }
+  var who = String(v[TL_E.WHO]).trim(), dept = String(v[TL_E.DEPT]).trim();
+  var decided = who !== '' && who === boss && v[TL_E.LOG] !== '' && dept !== '' && dept !== TL.UNSURE; // 退件後已經決定給誰
+  if (who !== '' && !decided) return null;
+  if (!dept) {
+    if (!force && !TL_errFilled_(v)) return null; // 登記的人還在填
+    dept = TL_guessDept_(v[TL_E.TYPE], v[TL_E.WHAT]);
+    if (!dept) return { msg: '第 ' + r + ' 列：請選「責任部門」，系統才知道要指派給誰。' };
+    set(TL_E.DEPT, dept);
+  }
+  if (!owners[dept] || owners[dept] === who) return null;
+  if (decided) set(TL_E.LOG, v[TL_E.LOG] + '\n' + TL_today_().slice(5) + ' ' + who + ' 決定 → ' + owners[dept]);
+  set(TL_E.WHO, owners[dept]);
+  if (v[TL_E.STAGE] === '') set(TL_E.STAGE, '處理中');
+  return { msg: '第 ' + r + ' 列已指派給 ' + owners[dept] + '（' + dept + '）。',
+    mail: decided ? { to: owners[dept], v: v.slice(), line: who + ' 決定由 ' + owners[dept] + ' 處理' } : null };
+}
+
+// 處理 r0～r1 列。呼叫的人自己先拿鎖；信等鎖放掉再寄
+function TL_routeRows_(ss, sh, r0, r1, force) {
+  var out = { msgs: [], mails: [] };
+  if (r1 < r0) return out;
+  var owners = TL_deptOwners_(ss);
+  sh.getRange(r0, 1, r1 - r0 + 1, TL_ERR_COLS.length).getValues().forEach(function (v, i) {
+    var o = TL_routeRow_(sh, r0 + i, v, owners, force);
+    if (!o) return;
+    if (o.msg) out.msgs.push(o.msg);
+    if (o.mail) out.mails.push(o.mail);
+  });
+  SpreadsheetApp.flush();
+  return out;
+}
+
+function TL_routeAfterEdit_(ss, sh, r0, r1) {
+  var lock = LockService.getScriptLock(), out;
+  if (!lock.tryLock(10000)) return []; // 忙碌就算了，08:00、16:00 寄信前會再補
+  try { out = TL_routeRows_(ss, sh, r0, r1, false); } finally { lock.releaseLock(); }
+  TL_sendPassOn_(ss, out.mails);
+  return out.msgs;
+}
+
+// 寄提醒信前、或手動執行：還沒指派的補指派、填好的「不是我的」轉出去
+function TL_routeNow() {
+  var ss = SpreadsheetApp.openById(TL.SS_ID);
+  TL_migrateErrLayout_(ss);
+  var sh = ss.getSheetByName(TL.ERR), lock = LockService.getScriptLock(), out;
+  if (!lock.tryLock(20000)) { console.warn('試算表忙碌中，這次沒指派'); return; }
+  try { out = TL_routeRows_(ss, sh, TL.FIRST, sh.getLastRow(), true); } finally { lock.releaseLock(); }
+  TL_sendPassOn_(ss, out.mails);
+  console.log('指派：' + (out.msgs.join('\n') || '沒有要處理的'));
+}
+
+// 轉件通知：寄給新的負責人
+function TL_sendPassOn_(ss, mails) {
+  if (!mails.length) return;
+  var people = TL_people_(ss), link = TL_errLink_(ss);
+  mails.forEach(function (m) {
+    try {
+      var to = TL_mailsOf_(people, m.to);
+      if (!to.length) { console.warn('轉件通知沒有信箱可以寄'); return; }
+      var body = TL_mailBody_([
+        { title: m.decide ? '🙋 這件疏失被退回，請你決定由哪個部門處理' : '🔁 有一件疏失轉給你處理', groups: TL_groupErr_([m.v]) },
+        { title: '轉過來的原因', items: [m.line] },
+        { title: '接下來', items: [m.decide ? '到表格把「責任部門」改成要處理的部門，系統就會轉過去；要自己處理就不用改。'
+          : '請到表格處理、寫改善做法後結案。真的不是你的，「處理階段」選「不是我的」，並填原因和部門。'] }
+      ], link);
+      MailApp.sendEmail({ to: to.join(','), subject: '【記錄表】' + (m.decide ? '疏失被退回，請你決定給誰' : '有一件疏失轉給你') +
+        '：' + (m.v[TL_E.CUST] ? m.v[TL_E.CUST] + ' ' : '') + String(m.v[TL_E.WHAT]).replace(/\s+/g, ' ').slice(0, 25), body: body.text, htmlBody: body.html, name: '記錄表提醒' });
+    } catch (x) { console.error('轉件通知沒寄成功：' + x); }
+  });
 }
 
 /* ================= 照日期排序（疏失記錄表格） =================
@@ -333,87 +484,170 @@ function TL_sortAfterApi_(ss, results) {
  * 2026-12-14 擁有者要求：疏失每天都會有，週一～六哪天一筆都沒有 → 一定寄、最上面警示（16:00 查今天、08:00 查昨天；週日休息不算）。 */
 
 function TL_remind() {
-  try { TL_sortErrNow(); } catch (x) { console.error(x); } // 先照日期排好再寄；排不了照樣寄
-  TL_sendReminder_(false);
+  try { TL_routeNow(); } catch (x) { console.error(x); }   // 還沒指派的先指派
+  try { TL_sortErrNow(); } catch (x) { console.error(x); } // 再照日期排好；排不了照樣寄
+  var now = new Date(), qualitySent = false;
+  if (Number(Utilities.formatDate(now, TL.TZ, 'H')) < 12) {
+    try { qualitySent = TL_sendQuality_(false, now); } catch (x) { console.error(x); }
+  }
+  TL_sendReminder_(false, now, qualitySent);
 }
 
-// 測試用：只寄給自己（執行的人），沒有待處理也寄
+// 測試用：只寄給自己（執行的人），沒有待處理也寄。會寄兩封：自己的提醒信、品質信
 function TL_testMail() {
   TL_sendReminder_(true);
+  TL_sendQuality_(true);
 }
 
-function TL_sendReminder_(testOnlyMe, now) {
+function TL_errLink_(ss) {
+  return 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + ss.getSheetByName(TL.ERR).getSheetId();
+}
+
+// 2026-12-17 擁有者要求：疏失改成直接指派後，每個人只收自己還沒結案的；擁有者收全部。
+// 「一筆都沒有」的警示和客服交接照舊寄給全部人。都沒有的人就不寄。
+function TL_sendReminder_(testOnlyMe, now, qualitySent) {
   var ss = SpreadsheetApp.openById(TL.SS_ID);
   TL_migrateErrLayout_(ss);
-  var err = ss.getSheetByName(TL.ERR), cs = ss.getSheetByName(TL.CS);
-  now = now || new Date();
-  var day = TL_workDay_(now);
+  var me = Session.getEffectiveUser().getEmail();
+  var mails = TL_buildReminders_({
+    errRows: TL_rows_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length),
+    csRows: TL_rows_(ss.getSheetByName(TL.CS), TL_CS_COLS.length),
+    people: TL_people_(ss), owners: TL_deptOwners_(ss), me: me, now: now || new Date(), link: TL_errLink_(ss),
+    qualitySent: !!qualitySent, test: !!testOnlyMe
+  });
+  if (testOnlyMe) mails = mails.filter(function (m) { return m.to === me; });
+  mails.forEach(function (m) {
+    try {
+      MailApp.sendEmail({ to: m.to, subject: m.subject + (testOnlyMe ? '（測試）' : ''), body: m.text, htmlBody: m.html, name: '記錄表提醒' });
+    } catch (x) { console.error('提醒信有一封沒寄成功：' + x); }
+  });
+}
 
+// 組出每個人的信（不寄）：[{to, subject, text, html}]
+function TL_buildReminders_(o) {
+  var day = TL_workDay_(o.now);
   // 2026-12-14 擁有者要求：疏失每天都會有（週日固定休息除外）。
   // 下午那封查「今天」、早上那封查「昨天」；那天一筆疏失都沒有 → 一定寄信，最上面提醒「是真的沒有，還是還沒 key in」。
-  var hour = Number(Utilities.formatDate(now, TL.TZ, 'H'));
+  var hour = Number(Utilities.formatDate(o.now, TL.TZ, 'H'));
   var checkDay = (hour >= 6 && hour < 12) ? new Date(day.getTime() - 24 * 3600 * 1000) : day;
   var checkKey = Utilities.formatDate(checkDay, TL.TZ, 'yyyy/MM/dd');
   var isSunday = Utilities.formatDate(checkDay, TL.TZ, 'u') === '7';
 
-  var errRows = TL_rows_(err, TL_ERR_COLS.length);
-  var csRows = TL_rows_(cs, TL_CS_COLS.length);
-
-  var dayCount = 0, unclaimed = [], noRecord = [];
-  errRows.forEach(function (v) {
+  var dayCount = 0, open = [], unassigned = [], noRecord = [];
+  o.errRows.forEach(function (v) {
     if (v[TL_E.WHAT] === '') return;
-    var closed = TL_isClosed_(TL.ERR, v);
     if (TL_dayKey_(v[TL_E.DATE]) === checkKey) dayCount++;
-    if (!closed && v[TL_E.WHO] === '') unclaimed.push(v);
-    if (v[TL_E.STAGE] === '結案' && !closed) noRecord.push(v);
+    if (TL_isClosed_(TL.ERR, v)) return;
+    if (v[TL_E.STAGE] === '結案') noRecord.push(v);
+    else if (v[TL_E.WHO] === '') unassigned.push(v);
+    else open.push(v);
   });
   var noErrDay = dayCount === 0 && !isSunday;
-  var csOpen = csRows.filter(function (v) {
+  var csOpen = o.csRows.filter(function (v) {
     return v[5] !== '' && v[7] === '' && !TL_isClosed_(TL.CS, v);
   });
 
-  if (!testOnlyMe && !noErrDay && !unclaimed.length && !noRecord.length && !csOpen.length) return; // 沒有要處理的事 → 不寄
-
-  var to;
-  if (testOnlyMe) {
-    to = Session.getEffectiveUser().getEmail();
-  } else {
-    to = TL_recipients_(ss).join(',');
-    if (!to) { console.warn('人員名單沒有可寄的信箱'); return; }
-  }
-
   var md = Utilities.formatDate(day, TL.TZ, 'M/d');
   var checkMd = Utilities.formatDate(checkDay, TL.TZ, 'M/d') + '（週' + '一二三四五六日'.charAt(Number(Utilities.formatDate(checkDay, TL.TZ, 'u')) - 1) + '）';
-  var checkWhen = checkKey === Utilities.formatDate(day, TL.TZ, 'yyyy/MM/dd') ? '今天 ' + checkMd + '到現在' : '昨天 ' + checkMd;
-  var errLine = function (v) {
-    var s = v[TL_E.WHAT].toString().replace(/\s+/g, ' ');
-    if (s.length > 45) s = s.slice(0, 45) + '…';
-    return (v[TL_E.TYPE] ? '［' + v[TL_E.TYPE] + '］' : '') + (v[TL_E.CUST] ? v[TL_E.CUST] + '：' : '') + s;
-  };
+  var isToday = checkKey === Utilities.formatDate(day, TL.TZ, 'yyyy/MM/dd');
+  var checkWhen = isToday ? '今天 ' + checkMd + '到現在' : '昨天 ' + checkMd;
   var csLine = function (v) {
     var s = v[5].toString().replace(/\s+/g, ' ');
     if (s.length > 45) s = s.slice(0, 45) + '…';
     return (v[3] ? '［' + v[3] + '］' : '') + (v[4] ? v[4] + '：' : '') + s;
   };
+  var buyers = TL_names_(o.owners['採購']), registrars = TL_names_(o.owners['客服']);
+  var out = [];
 
-  var sections = [];
-  if (noErrDay) sections.push({ title: '⚠️ ' + checkWhen + '一筆疏失紀錄都沒有', items: [
-    '疏失每天都會有（只有週日休息不算）。請負責登記的人確認：是真的沒有疏失，還是還沒 key in？',
-    '還沒登記的，請馬上用記錄小幫手或直接填進疏失記錄表格。'] });
-  // 2026-12-14 擁有者要求：疏失清單照日期排（舊的在上面），同一天同一個客戶排在一起，看得出哪個客戶哪天出了什麼問題
-  if (unclaimed.length) sections.push({ title: '🔴 疏失還沒人認領：' + unclaimed.length + ' 件（請相關的人到表格選自己名字認領）', groups: TL_groupErr_(unclaimed) });
-  if (noRecord.length) sections.push({ title: '⚠️ 按了結案但沒寫處理紀錄：' + noRecord.length + ' 件', groups: TL_groupErr_(noRecord) });
-  if (csOpen.length) sections.push({ title: '🔴 客服・採購交接還沒人接：' + csOpen.length + ' 件（採購、報價、詢價、詢品等，請負責的人到表格接手）', items: csOpen.map(csLine) });
+  o.people.forEach(function (p) {
+    if (!p.receive) return;
+    var isMe = p.mail.toLowerCase() === String(o.me).toLowerCase();
+    var has = function (list) { return p.names.some(function (n) { return list.indexOf(n) >= 0; }); };
+    var skipQuality = o.qualitySent && !isMe && has(buyers); // 品質的件已經在 08:00 的品質信裡
+    var mine = function (v) {
+      return isMe || (has(TL_names_(v[TL_E.WHO])) && !(skipQuality && v[TL_E.TYPE] === TL.QUALITY));
+    };
+    var myOpen = open.filter(mine), myNoRec = noRecord.filter(mine);
+    var myUn = (isMe || has(registrars)) ? unassigned : []; // 沒選部門的：請登記的人補
 
-  var link = 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + err.getSheetId();
-  var subj = [];
-  if (noErrDay) subj.push('⚠️ ' + (checkWhen.indexOf('今天') === 0 ? '今天' : '昨天 ' + Utilities.formatDate(checkDay, TL.TZ, 'M/d') + ' ') +
-    '沒有疏失紀錄（是真的沒有，還是還沒 key in？）');
-  if (unclaimed.length) subj.push('疏失還沒人認領 ' + unclaimed.length + ' 件');
-  if (noRecord.length) subj.push('結案沒寫處理紀錄 ' + noRecord.length + ' 件');
-  if (csOpen.length) subj.push('客服・採購交接還沒人接 ' + csOpen.length + ' 件');
-  var subject = '【記錄表提醒】' + md + ' ' + (subj.join('｜') || '目前沒有待處理') + (testOnlyMe ? '（測試）' : '');
+    var sections = [], subj = [];
+    if (noErrDay) {
+      sections.push({ title: '⚠️ ' + checkWhen + '一筆疏失紀錄都沒有', items: [
+        '疏失每天都會有（只有週日休息不算）。請負責登記的人確認：是真的沒有疏失，還是還沒 key in？',
+        '還沒登記的，請馬上用記錄小幫手或直接填進疏失記錄表格。'] });
+      subj.push('⚠️ ' + (isToday ? '今天' : '昨天 ' + Utilities.formatDate(checkDay, TL.TZ, 'M/d') + ' ') + '沒有疏失紀錄（是真的沒有，還是還沒 key in？）');
+    }
+    if (myUn.length) {
+      sections.push({ title: '🔴 還沒指派：' + myUn.length + ' 件（看不出是哪個部門的，請到表格選「責任部門」，系統就會指派）', groups: TL_groupErr_(myUn) });
+      subj.push('疏失還沒指派 ' + myUn.length + ' 件');
+    }
+    if (myOpen.length && isMe) {
+      var by = {};
+      myOpen.forEach(function (v) { (by[v[TL_E.WHO]] = by[v[TL_E.WHO]] || []).push(v); });
+      Object.keys(by).sort(function (a, b) { return by[b].length - by[a].length; }).forEach(function (w) {
+        sections.push({ title: '🟡 ' + w + ' 負責，還沒結案：' + by[w].length + ' 件', groups: TL_groupErr_(by[w]) });
+      });
+      subj.push('疏失還沒結案 ' + myOpen.length + ' 件');
+    } else if (myOpen.length) {
+      sections.push({ title: '🟡 你負責、還沒結案的疏失：' + myOpen.length + ' 件', groups: TL_groupErr_(myOpen) });
+      sections.push({ title: '怎麼處理', items: [
+        '處理完：到表格寫「改善做法」，「處理階段」選「結案」。',
+        '不是你的：「處理階段」選「不是我的」，到最右邊填原因、應該給哪個部門，系統會轉過去。'] });
+      subj.push('你負責的疏失還沒結案 ' + myOpen.length + ' 件');
+    }
+    if (myNoRec.length) {
+      sections.push({ title: '⚠️ 按了結案但沒寫處理紀錄：' + myNoRec.length + ' 件', groups: TL_groupErr_(myNoRec) });
+      subj.push('結案沒寫處理紀錄 ' + myNoRec.length + ' 件');
+    }
+    if (csOpen.length) {
+      sections.push({ title: '🔴 客服・採購交接還沒人接：' + csOpen.length + ' 件（採購、報價、詢價、詢品等，請負責的人到表格接手）', items: csOpen.map(csLine) });
+      subj.push('客服・採購交接還沒人接 ' + csOpen.length + ' 件');
+    }
+    if (!sections.length && !(o.test && isMe)) return; // 沒有要處理的事 → 不寄
+    var b = TL_mailBody_(sections, o.link);
+    out.push({ to: p.mail, subject: '【記錄表提醒】' + md + ' ' + (subj.join('｜') || '目前沒有待處理'), text: b.text, html: b.html });
+  });
+  return out;
+}
 
+/* ================= 每天 08:00 品質彙整信 =================
+ * 2026-12-17 擁有者要求：品質問題每天早上 8 點集中寄給採購的負責人（兩位），沒有也寄。
+ * 列全部品質問題（含理貨負責的），標明誰負責。收件人＝「下拉選單設定」G 欄「採購」的負責人。 */
+function TL_sendQuality_(testOnlyMe, now) {
+  var ss = SpreadsheetApp.openById(TL.SS_ID);
+  var to = testOnlyMe ? [Session.getEffectiveUser().getEmail()] : TL_mailsOf_(TL_people_(ss), TL_deptOwners_(ss)['採購']);
+  if (!to.length) { console.warn('品質信：採購負責人沒有信箱可以寄'); return false; }
+  var m = TL_buildQuality_(TL_rows_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length), now || new Date(), TL_deptOwners_(ss)['採購'], TL_errLink_(ss));
+  MailApp.sendEmail({ to: to.join(','), subject: m.subject + (testOnlyMe ? '（測試）' : ''), body: m.text, htmlBody: m.html, name: '記錄表提醒' });
+  return true;
+}
+
+function TL_buildQuality_(errRows, now, buyers, link) {
+  var y = new Date(now.getTime() - 24 * 3600 * 1000), yKey = Utilities.formatDate(y, TL.TZ, 'yyyy/MM/dd');
+  var fresh = [], ours = [], others = [];
+  errRows.forEach(function (v) {
+    if (v[TL_E.WHAT] === '' || v[TL_E.TYPE] !== TL.QUALITY) return;
+    if (TL_dayKey_(v[TL_E.DATE]) === yKey) { fresh.push(v); return; }
+    if (TL_isClosed_(TL.ERR, v)) return;
+    var isOurs = TL_names_(v[TL_E.WHO]).some(function (n) { return TL_names_(buyers).indexOf(n) >= 0; });
+    (isOurs ? ours : others).push(v);
+  });
+  var brief = function (v) {
+    return TL_errBrief_(v).replace('［' + TL.QUALITY + '］', '') + (v[TL_E.HANDLED] ? '（當下：' + String(v[TL_E.HANDLED]).replace(/\s+/g, ' ').slice(0, 30) + '）' : '') +
+      '【' + (TL_isClosed_(TL.ERR, v) ? '已結案' : v[TL_E.WHO] ? v[TL_E.WHO] + ' 負責' : '還沒指派') + '】';
+  };
+  var sections = [fresh.length
+    ? { title: '🆕 昨天新增的品質問題：' + fresh.length + ' 件', groups: TL_groupErr_(fresh, brief) }
+    : { title: '✅ 昨天 ' + TL_dayHead_(yKey) + ' 沒有新的品質問題', items: [] }];
+  if (ours.length) sections.push({ title: '🟡 還沒結案，請你們處理：' + ours.length + ' 件', groups: TL_groupErr_(ours, brief) });
+  if (others.length) sections.push({ title: '👀 還沒結案，其他人負責（給你們參考）：' + others.length + ' 件', groups: TL_groupErr_(others, brief) });
+  var b = TL_mailBody_(sections, link);
+  return { subject: '【品質問題彙整】' + Utilities.formatDate(now, TL.TZ, 'M/d') + ' 昨天' + (fresh.length ? '新增 ' + fresh.length + ' 件' : '沒有新增') +
+    (ours.length + others.length ? '｜之前還沒結案 ' + (ours.length + others.length) + ' 件' : ''), text: b.text, html: b.html };
+}
+
+// 段落 → 信的內容。段落：{title, items:[字]} 或 {title, groups:TL_groupErr_ 的結果}
+function TL_mailBody_(sections, link) {
   var text = [], html = [];
   sections.forEach(function (s) {
     text.push(s.title);
@@ -437,12 +671,11 @@ function TL_sendReminder_(testOnlyMe, now) {
   });
   text.push('細節請看表格：' + link);
   html.push('<p style="margin-top:16px">細節請看表格：<a href="' + link + '">部門交接-每週待辦事項</a></p>');
-
-  MailApp.sendEmail({ to: to, subject: subject, body: text.join('\n'), htmlBody: html.join(''), name: '記錄表提醒' });
+  return { text: text.join('\n'), html: html.join('') };
 }
 
 // 疏失清單分組：照日期（舊→新），同一天再照客戶排；同一天同一個客戶的問題併成一行
-function TL_groupErr_(rows) {
+function TL_groupErr_(rows, brief) {
   var NO_CUST = '（沒有客戶）';
   var byDay = {};
   rows.forEach(function (v) {
@@ -458,7 +691,7 @@ function TL_groupErr_(rows) {
       return a.localeCompare(b, 'zh-Hant');
     });
     return { head: TL_dayHead_(k), items: custs.map(function (c) {
-      return { cust: c, text: byDay[k][c].map(TL_errBrief_).join('；') };
+      return { cust: c, text: byDay[k][c].map(brief || TL_errBrief_).join('；') };
     }) };
   });
 }
@@ -477,25 +710,38 @@ function TL_errBrief_(v) {
   return s + (v[TL_E.TYPE] ? '［' + v[TL_E.TYPE] + '］' : '');
 }
 
-function TL_recipients_(ss) {
+// 人員名單：[{mail, names:[姓名…], receive:有沒有勾收提醒信}]，同一個信箱併成一個
+function TL_people_(ss) {
   var sh = ss.getSheetByName(TL.PEOPLE);
   if (!sh || sh.getLastRow() < 2) return [];
-  var vals = sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues();
-  var seen = {};
-  return vals.filter(function (v) {
-    var mail = String(v[2]).trim();
-    if (!mail || v[3] !== true || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail) || seen[mail]) return false;
-    seen[mail] = true;
-    return true;
-  }).map(function (v) { return String(v[2]).trim(); });
+  var by = {}, out = [];
+  sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues().forEach(function (v) {
+    var name = String(v[0]).trim(), mail = String(v[2]).trim(), k = mail.toLowerCase();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) return;
+    if (!by[k]) { by[k] = { mail: mail, names: [], receive: false }; out.push(by[k]); }
+    if (name) by[k].names.push(name);
+    if (v[3] === true) by[k].receive = true;
+  });
+  return out;
+}
+
+// 「某某、某某」→ 信箱
+function TL_mailsOf_(people, who) {
+  var names = TL_names_(who);
+  return people.filter(function (p) { return p.names.some(function (n) { return names.indexOf(n) >= 0; }); })
+    .map(function (p) { return p.mail; });
 }
 
 /* ================= 建表 ================= */
 
 function TL_setupLists_(ss) {
   var sh = ss.getSheetByName(TL.LISTS) || ss.insertSheet(TL.LISTS);
-  var heads = ['疏失類型（可以加）', '部門（可以加）', '疏失處理階段（不要改）', '客服類型（可以加）', '客服狀態（不要改）', '責任人選單（自動，不用改）'];
+  var heads = ['疏失類型（可以加）', '部門（可以加）', '疏失處理階段（不要改）', '客服類型（可以加）', '客服狀態（不要改）', '責任人選單（自動，不用改）',
+    '部門負責人（跟 B 欄的部門同一列；兩個人用「、」隔開）', '負責人選單（自動，不用改）'];
+  if (sh.getMaxColumns() < heads.length) sh.insertColumnsAfter(sh.getMaxColumns(), heads.length - sh.getMaxColumns());
   sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold').setBackground(TL.C_BANNER).setWrap(true);
+  // 負責人選單＝部門負責人（含兩個人一組的）＋人員名單
+  sh.getRange('H2').setFormula("=IFERROR(UNIQUE(FILTER({G2:G60;'" + TL.PEOPLE + "'!A2:A200},{G2:G60;'" + TL.PEOPLE + "'!A2:A200}<>\"\")),\"\")");
   var cols = [TL.ERR_TYPES, TL.DEPTS, TL.ERR_STAGES, TL.CS_TYPES, TL.CS_STAGES];
   cols.forEach(function (list, i) {
     var c = i + 1;
@@ -505,7 +751,7 @@ function TL_setupLists_(ss) {
     sh.getRange(2, c, 60, 1).clearContent();
     sh.getRange(2, c, list.length, 1).setValues(list.map(function (x) { return [x]; }));
   });
-  sh.setColumnWidths(1, 6, 170);
+  sh.setColumnWidths(1, 8, 170);
   sh.setFrozenRows(1);
   return {
     types: sh.getRange('A2:A60'),
@@ -513,7 +759,8 @@ function TL_setupLists_(ss) {
     errStages: sh.getRange('C2:C20'),
     csTypes: sh.getRange('D2:D60'),
     csStages: sh.getRange('E2:E20'),
-    blame: sh.getRange('F2:F200')
+    blame: sh.getRange('F2:F200'),
+    owner: sh.getRange('H2:H200')
   };
 }
 
@@ -529,7 +776,7 @@ function TL_setupPeople_(ss) {
   sh = ss.insertSheet(TL.PEOPLE);
   var heads = ['姓名', '部門', '信箱', '收提醒信', '備註'];
   sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold').setBackground(TL.C_BANNER);
-  sh.getRange('A1').setNote('疏失表、客服交接表的「認領人／接手人／責任人」下拉選單就是這一欄。\n新同事加在最下面；離職的整列刪掉。');
+  sh.getRange('A1').setNote('疏失表、客服交接表的「負責人／接手人／責任人」下拉選單就是這一欄。\n新同事加在最下面；離職的整列刪掉。');
   sh.getRange('C1').setNote('每天 08:00、16:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
 
   var rows = [], names = {};
@@ -914,7 +1161,8 @@ function TL_setupErr_(ss, lists) {
   var banner =
     '⬅️ 勾左邊方格＝顯示全部（含已結案）；取消勾＝只看還沒處理完的。\n' +
     '【登記的人】往下找第一個空白列，填藍色欄：發生什麼事、圖片、客戶、類型、當下怎麼處理（含成本損失）（日期會自動填；類型不知道就留空）。\n' +
-    '【處理的人】在「認領人」選自己名字 → 寫原因、責任部門、責任人、改善做法 → 「處理階段」選「結案」，這列會自動收起來。\n' +
+    '【系統】照責任部門直接指派「負責人」。部門空白＝還沒指派，選了部門就會指派。\n' +
+    '【負責人】處理 → 寫原因、責任人、改善做法 → 「處理階段」選「結案」，這列會自動收起來。不是你的：選「不是我的」，到最右邊填原因、該給哪個部門。\n' +
     '灰色欄自動產生，不用填。紫色欄開會時填。滑鼠移到標題上可以看填寫範例。';
   var sh = TL_prepareLogSheet_(ss, TL.ERR, TL_ERR_COLS, banner);
   var last = TL.ROWS;
@@ -922,23 +1170,25 @@ function TL_setupErr_(ss, lists) {
     '={"進度（自動）";ARRAYFORMULA(IF((A3:A="")*(C3:C=""),"",' +
     'IF(I3:I="不用處理","⚪ 不用處理",' +
     'IF(I3:I="結案",IF((G3:G="")+(M3:M=""),"⚠️ 結案但沒寫處理紀錄","🟢 已結案（"&H3:H&"）"),' +
-    'IF(H3:H="","🔴 還沒人認領",' +
-    'IF(I3:I="退回重做","🔁 "&H3:H&" 退回重做","🟡 "&H3:H&" 處理中"))))))}');
+    'IF(I3:I="不是我的","🙋 "&H3:H&" 說不是他的（要填原因、部門）",' +
+    'IF(H3:H="","🔴 還沒指派",' +
+    'IF(I3:I="退回重做","🔁 "&H3:H&" 退回重做","🟡 "&H3:H&" 處理中")))))))}');
 
-  var people = ss.getSheetByName(TL.PEOPLE).getRange('A2:A200');
   var cust = ss.getSheetByName(TL.CUST).getRange('H2:H3000');
   sh.getRange(TL.FIRST, 1, last - TL.FIRST + 1, TL_ERR_COLS.length).clearDataValidations(); // 欄位搬過的話，舊的下拉選單先清掉
   sh.getRange('A3:A' + last).setDataValidation(TL_dvDate_());
   sh.getRange('E3:E' + last).setDataValidation(TL_dv_(cust, true, true, '可以打字搜尋；沒有的客戶直接打名字。'));
   sh.getRange('F3:F' + last).setDataValidation(TL_dv_(lists.types, true, false, '請從選單選；要新類型請加到「下拉選單設定」分頁。'));
-  sh.getRange('H3:H' + last).setDataValidation(TL_dv_(people, true, true, '選自己的名字。'));
-  sh.getRange('I3:I' + last).setDataValidation(TL_dv_(lists.errStages, true, false, '處理中／結案／退回重做／不用處理'));
+  sh.getRange('H3:H' + last).setDataValidation(TL_dv_(lists.owner, true, true, '照責任部門自動指派；要換人也可以直接選。'));
+  sh.getRange('I3:I' + last).setDataValidation(TL_dv_(lists.errStages, true, false, '處理中／結案／不是我的／退回重做／不用處理'));
+  sh.getRange('Q3:Q' + last).setDataValidation(TL_dv_(lists.depts, true, false, '選應該處理這件的部門。'));
   sh.getRange('K3:K' + last).setDataValidation(TL_dv_(lists.depts, true, false, '請從選單選；不確定選「待確認」。'));
   sh.getRange('L3:L' + last).setDataValidation(TL_dv_(lists.blame, true, true, '不確定選「待確認」。'));
 
   TL_setColor_(sh, TL_ERR_COLS.length, [
     ['沒寫', '#ea9999'],
-    ['還沒人認領', '#f4cccc'],
+    ['還沒指派', '#f4cccc'],
+    ['說不是他的', '#fce5cd'],
     ['退回重做', '#fce5cd'],
     ['處理中', '#fff2cc'],
     ['已結案|不用處理', '#f3f3f3', '#999999']
@@ -1004,12 +1254,12 @@ function TL_setupWeek_(ss) {
   sh.getRange('C2').setValue('← 預設最近 7 天，可以直接改這格日期');
 
   // 數字
-  var heads = ['新登記疏失', '已結案', '還沒結案（全部）', '還沒人認領', '結案但沒寫紀錄', '客服新登記', '客服還沒人接', '客服已完成'];
+  var heads = ['新登記疏失', '已結案', '還沒結案（全部）', '還沒指派', '結案但沒寫紀錄', '客服新登記', '客服還沒人接', '客服已完成'];
   var nums = [
     '=COUNTIFS(' + E + 'A3:A,">="&$B$2,' + E + 'C3:C,"<>")',
     '=COUNTIFS(' + E + 'N3:N,">="&$B$2)',
     '=COUNTIF(' + E + 'C3:C,"<>")-COUNTIF(' + E + 'B3:B,"*已結案*")-COUNTIF(' + E + 'B3:B,"*不用處理*")',
-    '=COUNTIF(' + E + 'B3:B,"*還沒人認領*")',
+    '=COUNTIF(' + E + 'B3:B,"*還沒指派*")',
     '=COUNTIF(' + E + 'B3:B,"*沒寫*")',
     '=COUNTIFS(' + C + 'A3:A,">="&$B$2,' + C + 'F3:F,"<>")',
     '=COUNTIF(' + C + 'B3:B,"*還沒人接*")',
@@ -1039,7 +1289,7 @@ function TL_setupWeek_(ss) {
 
   // ② 這段期間結案的
   block(40, '② 這段期間結案的：看處理得對不對、改善做法要不要調整（不對就回原表把「處理階段」改成「退回重做」，在「開會意見」寫原因）',
-    ['結案日期', '認領人', '發生什麼事', '當下怎麼處理', '改善做法', '責任部門', '類型'],
+    ['結案日期', '負責人', '發生什麼事', '當下怎麼處理', '改善做法', '責任部門', '類型'],
     '=IFERROR(ARRAY_CONSTRAIN(SORT(FILTER({' + E + 'N3:N,' + E + 'H3:H,' + E + 'C3:C,' + E + 'G3:G,' + E + 'M3:M,' + E + 'K3:K,' + E + 'F3:F},' +
     E + 'N3:N>=$B$2,' + E + 'I3:I="結案"),1,FALSE),30,7),"（這段期間沒有結案的）")',
     [1], 0, 30);
@@ -1118,12 +1368,13 @@ function TL_resetReminderTriggers() {
  * 部署：部署 → 新增部署 → 網頁應用程式（執行身分：我；誰可以存取：所有人）。之後改程式要
  *      「管理部署作業 → 編輯 → 新版本」，不要新增部署（網址會變，GPT 的設定要跟著改）。
  * 介面：
- *   GET  ?action=info&key=…   → {ok, customers:[{name,status}], errTypes, csTypes}
+ *   GET  ?action=info&key=…   → {ok, customers:[{name,status}], errTypes, csTypes, depts（責任部門）}
  *   GET  ?action=row&key=…&table=疏失|客服&row=N → {ok, table, row, date, customer, type, what, handled, photos}
  *        （補照片前先拿這列給本人確認是不是這筆）
  *   POST {key, table:'疏失'|'客服', date?, customer, type, what, handled?, openaiFileIdRefs?, dry?}
  *        → {ok, table, row, link, photos, missing:[…還沒填的欄位]}
  *        handled＝當下怎麼處理（含成本損失），只有疏失表有（2026-12-14 加）
+ *        dept＝責任部門，只有疏失表有（2026-12-17 加）：填了就直接指派負責人，回傳 dept、owner；沒給就用類型判斷
  *   POST {key, items:[上面那種一筆一筆…], dry?} → {ok, count, results:[每筆的結果]}（一次寫好幾筆）
  *   POST {key, action:'photo', table, row, openaiFileIdRefs} → {ok, table, row, photos(這列總共幾張)}（補照片）
  *   dry:true ＝ 試跑：只檢查、回傳會寫到哪一列，不寫入、不存照片（測試用）
@@ -1207,7 +1458,8 @@ function TL_apiInfo_(ss) {
       if (n) cust.push({ name: n, status: String(v[1] || '') });
     });
   }
-  return { ok: true, customers: cust, errTypes: TL_listCol_(ss, 1), csTypes: TL_listCol_(ss, 4) };
+  return { ok: true, customers: cust, errTypes: TL_listCol_(ss, 1), csTypes: TL_listCol_(ss, 4),
+    depts: TL_listCol_(ss, 2) };
 }
 
 function TL_apiAdd_(ss, b) {
@@ -1231,9 +1483,16 @@ function TL_apiAdd_(ss, b) {
   if (!customer) missing.push('客戶');
   if (!type) missing.push(isErr ? '疏失類型' : '類型');
   if (isErr && !handled) missing.push('當下怎麼處理');
+  var dept = '', owner = '';
+  if (isErr) {
+    dept = String(b.dept || '').trim();
+    if (TL_listCol_(ss, 2).indexOf(dept) < 0) dept = TL_guessDept_(type, what);
+    owner = TL_deptOwners_(ss)[dept] || '';
+    if (!dept) missing.push('責任部門');
+  }
   var refs = (b.openaiFileIdRefs || []).filter(function (r) { return r; });
   if (b.dry) return { ok: true, dry: true, table: tableName, row: row, photos: refs.length, missing: missing,
-    typeIgnored: !!(b.type && !type) };
+    typeIgnored: !!(b.type && !type), dept: dept, owner: owner };
   var photos = TL_savePhotos_(ss, refs, date, customer);
 
   if (isErr) {
@@ -1243,6 +1502,11 @@ function TL_apiAdd_(ss, b) {
     sh.getRange(row, TL_E.CUST + 1).setValue(customer);
     sh.getRange(row, TL_E.TYPE + 1).setValue(type);
     if (handled) sh.getRange(row, TL_E.HANDLED + 1).setValue(handled);
+    if (dept) sh.getRange(row, TL_E.DEPT + 1).setValue(dept);
+    if (owner) {
+      sh.getRange(row, TL_E.WHO + 1).setValue(owner);
+      sh.getRange(row, TL_E.STAGE + 1).setValue('處理中');
+    }
     if (photos.length) TL_setPhotoLinks_(sh.getRange(row, TL_E.PHOTO + 1), photos);
   } else {
     // A 日期、D 類型、E 客戶、F 客人要什麼、G 圖片／附件（C 登記的客服不填：使用者 2026-12-03 說不需要）
@@ -1255,7 +1519,7 @@ function TL_apiAdd_(ss, b) {
   SpreadsheetApp.flush();
   var link = 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + sh.getSheetId() + '&range=A' + row;
   return { ok: true, table: tableName, row: row, link: link, photos: photos.length, photosFailed: refs.length - photos.length,
-    missing: missing, typeIgnored: !!(b.type && !type) };
+    missing: missing, typeIgnored: !!(b.type && !type), dept: dept, owner: owner };
 }
 
 // 讀一列給本人確認（補照片前用）
