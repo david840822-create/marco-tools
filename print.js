@@ -722,9 +722,13 @@
   async function checkBatch(b, T, pk, autoAlloc, tp) {
     var issues = [], notes = [], stat = {};
     // 1. 車次分配頁「以訂單顯示」的未分配列表
-    var vf = await loadFrame(ORIGIN + '/delivery-batch/edit/' + b.id + '?pageType=vehicle', function (d) { return readVehicles(d) ? 1 : 0; }, 40000);
-    var un;
-    try { un = await showOrders(vf.frame.contentDocument); } finally { vf.frame.remove(); }
+    //    讀不到只少檢查車號，下面的自取、重量照樣比（2026-12-16：以前這一頁逾時，整批就都沒比）
+    var un = [], vf = null;
+    try {
+      vf = await loadFrame(ORIGIN + '/delivery-batch/edit/' + b.id + '?pageType=vehicle', function (d) { return readVehicles(d) ? 1 : 0; }, 40000);
+      un = await showOrders(vf.frame.contentDocument);
+    } catch (e) { un = []; issues.push({ lv: 2, t: '車次分配頁讀不到（' + e.message + '），這批沒有檢查車號' }); }
+    finally { if (vf) vf.frame.remove(); }
     // 2. 這一批的訂單（已取消的不算）和匯出檔：自取要用商品 ID 對訂單，理貨表格比對也用同一份
     var live = null, liveList = [];
     try { liveList = (await readBatch(b, true)).orders; live = {}; liveList.forEach(function (x) { live[x.orderNo] = x; }); } catch (e) { live = null; liveList = []; }
@@ -788,7 +792,9 @@
       } else if (pk.known[String(r.H || '').trim()]) g.known++;
     });
     stat = { orders: Object.keys(byO).length, items: inT };
-    if (!inT) issues.push({ lv: 2, t: '找不到這批的理貨表格（最近 3 天的理貨表格裡沒有這批的品項，可能還沒產生）' });
+    var gap = weightGap(o.rows, live, pk, b.no);
+    if (!inT && gap) { /* 下面的 gap 會寫是哪一種，不重複報 */ }
+    else if (!inT) issues.push({ lv: 2, t: '找不到這批的理貨表格（最近 3 天的理貨表格裡沒有這批的品項，可能還沒產生）' });
     else {
       if (diff.length) issues.push({ lv: 2, t: (diff.length >= 5 && diff.length >= inT * 0.5 ? '這批看起來還沒匯入理貨結果！' : '') + diff.length + ' 項後台數量跟理貨表格不一樣（沒匯入，或匯入後有人改過）', list: diff });
       if (blank.length) issues.push({ lv: 1, t: blank.length + ' 項理貨表格還沒回填數量', list: blank });
@@ -797,7 +803,72 @@
       var lost = Object.keys(byO).filter(function (k) { return byO[k].t === 0 && byO[k].box === 0 && byO[k].known > 0; });
       if (lost.length) issues.push({ lv: 2, t: lost.length + ' 張訂單整張不在理貨表格' + (pk.hasBox ? '（匯入頁和裝箱頁都找不到，可能是理貨表格產生後才加進批次，沒有理貨）' : '「匯入馬可系統」頁（可能是需採購／還沒裝箱的品項，或理貨表格產生後才加進批次）'), list: lost.map(function (k) { return byO[k].c + ' ' + k; }) });
     }
-    return { b: b, issues: issues, notes: notes, stat: stat, pick: pick };
+    if (gap) issues.push({ lv: 2, t: gap.t });
+    // weighed＝重量有比對到；一項都對不到理貨表格的不算，交給 Apps Script 去看理貨作業的狀態
+    var weighed = !!gap || Object.keys(byO).some(function (k) { return byO[k].t || byO[k].box; });
+    return { b: b, issues: issues, notes: notes, stat: stat, pick: pick, gap: gap, live: live, weighed: weighed };
+  }
+  /* 整批重量沒匯入（2026-12-16 擁有者要求：沒匯入重量就印出貨單＝異常，要通知客服和生產部）。
+   * 只看「整批」，單項不一樣的照舊只在畫面上提醒。門檻跟會計早上核對（morning.js）一樣：一半以上、至少 5 項。
+   *   not-imported：理貨表格有重量，後台還是客人原本訂的數量
+   *   not-returned：還在「裝箱」分頁、沒有全部確認回傳（需採購的不算，後台手動改過的不算）
+   *   no-sheet    ：找不到這批的理貨表格（只看這兩天的批次；單裡平常會理貨的商品至少 5 項）
+   * 回 {code, t} 或 null */
+  function weightGap(rows, live, pk, batchNo) {
+    var c = { imp: 0, chg: 0, still: 0, box: 0, hand: 0, noBox: 0, known: 0 };
+    var same = function (a, b) { return Math.abs(Number(a) - Number(b)) <= 0.011; };
+    var has = function (v) { return String(v == null ? '' : v).trim() !== '' && isFinite(Number(v)); };
+    rows.forEach(function (r) {
+      var id = String(r.B == null ? '' : r.B).trim(), no = String(r.F == null ? '' : r.F).trim();
+      if (!id || (live && no && !live[no])) return;
+      var p = pk.P[id], bx = pk.B && pk.B[id];
+      if (p) {
+        c.imp++;
+        if (has(p[8]) && has(p[3]) && !same(p[8], p[3])) { c.chg++; if (same(r.L, p[3])) c.still++; }
+      } else if (bx) {
+        c.box++;
+        if (/^true$/i.test(String(bx[6]).trim())) return; // 需採購
+        if (has(bx[3]) && !same(r.L, bx[3])) c.hand++; else c.noBox++;
+      } else if (pk.known[String(r.H || '').trim()]) c.known++;
+    });
+    if (c.still >= 5 && c.still >= c.chg * 0.5) return { code: 'not-imported', t: '理貨表格已經有重量，但 ' + c.chg + ' 項裡有 ' + c.still + ' 項在後台還是客人原本訂的數量（沒有匯入馬可）' };
+    if (c.noBox >= 5 && c.noBox >= (c.imp + c.hand + c.noBox) * 0.5) return { code: 'not-returned', t: '理貨表格裡有 ' + c.noBox + ' 項還沒裝箱、沒有「全部確認回傳」，重量沒有進後台' };
+    var d = /^(\d\d)(\d\d)(\d\d)\d\d$/.exec(String(batchNo || ''));
+    if (!c.imp && !c.box && c.known >= 5 && d && Date.now() - new Date(2000 + Number(d[1]), Number(d[2]) - 1, Number(d[3])).getTime() < 2 * 86400000)
+      return { code: 'no-sheet', t: '找不到這批的理貨表格，重量沒有進後台' };
+    return null;
+  }
+  /* 比對完到按下「仍要產生」之間可能已經匯入了 → 理貨表格和後台數量都重讀再看一次（一次兩批，跟比對時一樣）。
+   * 讀不到就當作「沒辦法確認」（拿掉 weighed），由 Apps Script 去看理貨作業的狀態，不拿舊結果說沒匯入 */
+  async function recheckGaps(picked, res, weighed) {
+    var out = {}, freshP = readPickingRows(), todo = picked.filter(function (b) { return res.gap[b.id]; }), i = 0;
+    async function worker() {
+      while (i < todo.length) {
+        var b = todo[i++], g = null;
+        try {
+          var rows = res.T.readOrders(res.T.openBook(await res.T.unzip(await res.T.exportBatch(b)))).rows, fresh = await freshP;
+          if (!fresh.P) throw new Error(fresh.error);
+          g = weightGap(rows, res.gap[b.id].live, fresh, b.no);
+        } catch (e) { delete weighed[b.id]; }
+        if (g) out[b.id] = g;
+      }
+    }
+    await Promise.all([worker(), worker()]);
+    return out;
+  }
+  /* 時間 → yyyyMMddHHmm */
+  function stampOf(d) { var z = function (n) { return ('0' + n).slice(-2); }; return d.getFullYear() + z(d.getMonth() + 1) + z(d.getDate()) + z(d.getHours()) + z(d.getMinutes()); }
+  /* 重量沒匯入就產生了出貨單 → 「異常紀錄」記一列（同一批只記一次）；Apps Script 約 5 分鐘內寄信給客服和生產部。
+   *   print-no-weight：比對過，確定整批沒匯入
+   *   print-unchecked：這台電腦比對不了（沒有價格密碼、比對失敗、對不到理貨表格）→ Apps Script 去看理貨作業的狀態，沒匯入才寄信 */
+  function logNoWeight(results, gaps, weighed, printAt) {
+    var rows = results.filter(function (r) { return (gaps[r.b.id] || !weighed[r.b.id]) && r.secs && r.secs.length; }).map(function (r) {
+      var g = gaps[r.b.id], b = batches.filter(function (x) { return x.id === r.b.id; })[0] || {};
+      return { date: '20' + r.b.no.slice(0, 2) + '-' + r.b.no.slice(2, 4) + '-' + r.b.no.slice(4, 6), customer: '（整批 ' + r.secs.length + ' 張）', orderNo: '批次 ' + r.b.no, product: '整批重量', unit: '',
+        code: g ? 'print-no-weight' : 'print-unchecked', text: g ? g.t : '產生出貨單時沒辦法比對重量，由系統查理貨作業有沒有匯入（不一定有問題）。批次建立 ' + String(b.date || '').replace(/\D/g, '') + String(b.time || '').replace(/\D/g, '') + '，產生 ' + printAt, orig: '', cur: r.secs.length, kg: '', source: '出貨單' };
+    });
+    if (!rows.length) return;
+    try { fetch(OK_API, { method: 'POST', mode: 'no-cors', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify({ action: 'log', rows: rows }) }).catch(function () {}); } catch (e) {}
   }
   async function runCheck(picked, autoAlloc) {
     status('出貨前比對：讀理貨表格、自取清單、各批次資料…');
@@ -812,7 +883,7 @@
     }
     await Promise.all([worker(), worker()]);
     out.sort(function (x, y) { return x.b.no < y.b.no ? -1 : 1; });
-    return { batches: out, pkError: pk.error || '', tallyError: tp.error || '', tallyNoUrl: !!tp.noUrl };
+    return { batches: out, pkError: pk.error || '', tallyError: tp.error || '', tallyNoUrl: !!tp.noUrl, pk: pk, T: T };
   }
   function renderCheck(res) {
     var bad = res.batches.some(function (r) { return r.issues.some(function (x) { return x.lv > 1; }); });
@@ -834,6 +905,11 @@
       });
       h += '</div>';
     });
+    var gap = {}, gapNos = [], weighed = {}, noCmp = [];
+    res.batches.forEach(function (r) { if (r.weighed) weighed[r.b.id] = 1; else noCmp.push(r.b.no); });
+    if (noCmp.length) h += '<div style="margin-top:8px;color:#8a5a00">？ 批次 ' + esc(noCmp.join('、')) + ' 沒辦法確認重量有沒有匯入，請先到理貨作業看是不是「已匯入馬可」。產生後系統也會查，沒匯入會寄信通知客服和生產部。</div>';
+    res.batches.forEach(function (r) { if (r.gap) { gap[r.b.id] = { gap: r.gap, live: r.live }; gapNos.push(r.b.no); } });
+    if (gapNos.length) { bad = true; h += '<div style="margin-top:8px;background:#c62828;color:#fff;border-radius:6px;padding:8px;font-weight:700">批次 ' + esc(gapNos.join('、')) + ' 的重量還沒匯入！<br>現在印，出貨單上是客人原本訂的數量；系統會寄信通知客服和生產部。</div>'; }
     h += '<div style="margin-top:6px;color:#333">' + (bad ? '請先到後台處理（匯入理貨結果、補配送路線等），再重新勾選批次比對一次。確定不用處理，再按一次下面的紅色按鈕。' : '再按一次下面的按鈕產生出貨單。') + '</div></div>';
     panel.querySelector('#mk-checkres').innerHTML = h;
     var setLink = panel.querySelector('#mk-tally-set');
@@ -848,7 +924,7 @@
     };
     var pickMap = {};
     res.batches.forEach(function (r) { if (r.pick) pickMap[r.b.id] = r.pick; });
-    return { bad: bad, warn: warn, pick: pickMap };
+    return { bad: bad, warn: warn, pick: pickMap, gap: gap, weighed: weighed, pk: res.pk, T: res.T };
   }
 
   panel.querySelector('#mk-go').onclick = async function () {
@@ -903,6 +979,12 @@
     var wentHidden = document.hidden;
     var onVis = function () { if (document.hidden) wentHidden = true; };
     document.addEventListener('visibilitychange', onVis);
+    /* 比對時重量還沒匯入的，再看一次（等的時候改勾選、切分頁，上面都已經開始記了） */
+    var gaps = {}, weighed = Object.assign({}, check.res && check.res.weighed), printAt = stampOf(new Date());
+    if (check.res && check.res.gap && Object.keys(check.res.gap).length) {
+      status('再看一次重量匯入了沒…');
+      gaps = await recheckGaps(picked, check.res, weighed);
+    }
 
     /* 所有批次同時處理（以前是一個一個來） */
     var progress = {};
@@ -942,6 +1024,7 @@
     var missedText = missedNotes.length ? '⚠⚠ 車次沒有分完！\n' + missedNotes.join('\n') + '\n請到後台「車次分配」手動分好，再重新產生出貨單。\n\n' : '';
     // 車次沒分完 → 記到「異常紀錄」（code=alloc-missed）；每天的提醒信（只寄客服，10:00／16:00／19:00／00:30）會一直列出，直到 N 欄寫了處理結果
     if (missedNotes.length) logAllocMissed(results, wentHidden);
+    logNoWeight(results, gaps, weighed, printAt);
 
     if (!sections.length) { document.removeEventListener('visibilitychange', onVis); status(missedText + '沒有可列印的訂單。\n' + warns.join('\n')); this.disabled = false; this.style.opacity = 1; return; }
 

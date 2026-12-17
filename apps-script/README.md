@@ -2,6 +2,10 @@
 
 `ok-list.gs` 是試算表綁定的 Apps Script 備份。修改與部署方式見根目錄 README 第四節。
 
+## 重量沒匯入的通知信
+
+把 `weight-alert.gs` 加到「每日報價自動備份」專案（獨立一個檔，不用重新部署網路應用程式）。設定指令碼屬性 `PRODUCTION_EMAIL`、`ACCOUNT_EMAIL`、`TALLY_URL`，再執行一次 `setupWeightAlerts`。規則見根目錄 README「重量沒匯入的通知信」。
+
 ## 每日商品分組價格
 
 把 `daily-goods-price.gs` 加到「每日報價自動備份」專案，並把 `price-feed.gs` 中的 `doPost` 路由與新版價格檔讀取邏輯合併到現有網路應用程式。使用原部署網址建立新版本，先核對正式版本和目前編輯器之間的其他差異。
