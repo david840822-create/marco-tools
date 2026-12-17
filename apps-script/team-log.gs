@@ -176,6 +176,7 @@ function TL_onEdit(e) {
       var m = (name === TL.ERR) ? TL_processErrRow_(sh, r) : TL_processCsRow_(sh, r);
       if (m) msgs.push(m);
     }
+    if (name === TL.ERR) { var sorted = TL_sortAfterEdit_(sh, r0, r1); if (sorted) msgs.push(sorted); }
     if (msgs.length) {
       try { e.source.toast(msgs.join('\n'), '記錄表', 6); } catch (x) { /* 沒辦法顯示就算了 */ }
     }
@@ -250,11 +251,89 @@ function TL_applyHide_(sh) {
   }
 }
 
+/* ================= 照日期排序（疏失記錄表格） =================
+ * 2026-12-15 擁有者要求：A 欄要照日期排（舊的在上面，同一天照原本先後），手動、AI 輸入都要。
+ * 順序真的不對才排（排序那一刻別人正在打字有可能填錯列，所以能不動就不動）。
+ * 這裡不上鎖，呼叫的人自己先拿鎖。排好會回 {舊列號: 新列號}；沒排回 null。
+ * skipHalf：有「日期不照順序、但還沒填完」的列就先不排（手動輸入用，免得填到一半整列跳走）。 */
+function TL_sortErr_(sh, skipHalf) {
+  var n = TL_ERR_COLS.length;
+  var vals = TL_rows_(sh, n);
+  var count = 0;
+  vals.forEach(function (v, i) {
+    if (v.some(function (x, c) { return c !== TL_E.STATUS && x !== ''; })) count = i + 1;
+  });
+  if (count < 2) return null;
+  var keys = [], max = '', bad = false, half = false;
+  for (var i = 0; i < count; i++) {
+    var k = vals[i][TL_E.DATE] === '' ? '' : TL_dayKey_(vals[i][TL_E.DATE]);
+    if (k && !/^\d{4}\/\d{2}\/\d{2}$/.test(k)) return null; // 有看不懂的日期就不動
+    keys.push(k || '9999');                                    // 沒日期的排最後
+    if (!k) continue;
+    if (k < max) { bad = true; if (!TL_errFilled_(vals[i])) half = true; }
+    else max = k;
+  }
+  if (!bad || (skipHalf && half)) return null;
+  var order = keys.map(function (k, i) { return i; }).sort(function (a, b) {
+    return keys[a] < keys[b] ? -1 : keys[a] > keys[b] ? 1 : a - b;
+  });
+  sh.showRows(TL.FIRST, count); // 收起來的列先打開，排完再照規則收
+  sh.getRange(TL.FIRST, 1, count, n).sort({ column: TL_E.DATE + 1, ascending: true });
+  SpreadsheetApp.flush();
+  TL_applyHide_(sh);
+  var map = {};
+  order.forEach(function (from, to) { map[TL.FIRST + from] = TL.FIRST + to; });
+  return map;
+}
+
+// 登記的人該填的都填了（日期、發生什麼事、疏失類型、當下怎麼處理）
+function TL_errFilled_(v) {
+  return [TL_E.DATE, TL_E.WHAT, TL_E.TYPE, TL_E.HANDLED].every(function (c) { return v[c] !== ''; });
+}
+
+// 手動編輯後：改到的列有填完，才檢查要不要排
+function TL_sortAfterEdit_(sh, r0, r1) {
+  var rows = sh.getRange(r0, 1, r1 - r0 + 1, TL_ERR_COLS.length).getValues();
+  if (!rows.some(TL_errFilled_)) return '';
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) return ''; // 忙碌就算了，08:00、16:00 會再排
+  try {
+    var map = TL_sortErr_(sh, true);
+    if (!map) return '';
+    return map[r0] && map[r0] !== r0 ? '已照日期排序，你剛剛那筆移到第 ' + map[r0] + ' 列。' : '已照日期排序。';
+  } finally { lock.releaseLock(); }
+}
+
+// 寄提醒信前、或手動執行：整張照日期排好
+function TL_sortErrNow() {
+  var sh = SpreadsheetApp.openById(TL.SS_ID).getSheetByName(TL.ERR);
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(20000)) { console.warn('試算表忙碌中，這次沒排序'); return; }
+  try {
+    console.log(TL_sortErr_(sh, false) ? '疏失記錄表格：已照日期排好' : '疏失記錄表格：順序本來就對，沒有動');
+  } finally { lock.releaseLock(); }
+}
+
+// 記錄小幫手寫完後排序，並把回報的列號、連結換成排好後的。資料已經寫進去了，排序失敗也不能回報失敗（會重複登記）
+function TL_sortAfterApi_(ss, results) {
+  try {
+    var done = results.filter(function (r) { return r.ok && !r.dry && r.table === TL.ERR; });
+    if (!done.length) return;
+    var map = TL_sortErr_(ss.getSheetByName(TL.ERR), false);
+    if (!map) return;
+    done.forEach(function (r) {
+      r.row = map[r.row] || r.row;
+      r.link = r.link.replace(/range=A\d+$/, 'range=A' + r.row);
+    });
+  } catch (x) { console.error('排序沒成功：' + x); }
+}
+
 /* ================= 每天 08:00、16:00 提醒信（觸發器） =================
  * 2026-12-07 擁有者要求：拿掉 00:00；沒有要處理的事就不寄；信裡只列有事的項目（0 件的、「今天登記了哪些」都不列）。
  * 2026-12-14 擁有者要求：疏失每天都會有，週一～六哪天一筆都沒有 → 一定寄、最上面警示（16:00 查今天、08:00 查昨天；週日休息不算）。 */
 
 function TL_remind() {
+  try { TL_sortErrNow(); } catch (x) { console.error(x); } // 先照日期排好再寄；排不了照樣寄
   TL_sendReminder_(false);
 }
 
@@ -1077,10 +1156,13 @@ function doPost(e) {
         if (body.dry) it.dry = true;
         try { return TL_apiAdd_(ss, it); } catch (x) { return { ok: false, error: String(x && x.message || x) }; }
       });
+      TL_sortAfterApi_(ss, results);
       var good = results.filter(function (r) { return r.ok; }).length;
       return TL_json_({ ok: good === results.length, count: good, results: results, dry: !!body.dry });
     }
-    return TL_json_(TL_apiAdd_(ss, body));
+    var one = TL_apiAdd_(ss, body);
+    TL_sortAfterApi_(ss, [one]);
+    return TL_json_(one);
   } catch (err) {
     console.error(err);
     return TL_json_({ ok: false, error: String(err && err.message || err) });
