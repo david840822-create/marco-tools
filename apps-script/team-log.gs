@@ -493,10 +493,11 @@ function TL_remind() {
   TL_sendReminder_(false, now, qualitySent);
 }
 
-// 測試用：只寄給自己（執行的人），沒有待處理也寄。會寄兩封：自己的提醒信、品質信
+// 測試用：只寄給自己（執行的人），沒有待處理也寄。會寄兩封：自己的提醒信、品質信（都是早上 8 點那封的樣子）
 function TL_testMail() {
-  TL_sendReminder_(true);
-  TL_sendQuality_(true);
+  var at8 = new Date(TL_today_().replace(/\//g, '-') + 'T08:00:00+08:00');
+  TL_sendReminder_(true, at8);
+  TL_sendQuality_(true, at8);
 }
 
 function TL_errLink_(ss) {
@@ -598,6 +599,17 @@ function TL_buildReminders_(o) {
     if (myNoRec.length) {
       sections.push({ title: '⚠️ 按了結案但沒寫處理紀錄：' + myNoRec.length + ' 件', groups: TL_groupErr_(myNoRec) });
       subj.push('結案沒寫處理紀錄 ' + myNoRec.length + ' 件');
+    }
+    // 2026-12-17 擁有者要求：早上那封加「昨天結案的」，只有擁有者收得到，用來看過處理得好不好
+    if (isMe && !isToday) {
+      var closedY = o.errRows.filter(function (v) {
+        return v[TL_E.WHAT] !== '' && TL_isClosed_(TL.ERR, v) && v[TL_E.CLOSED] !== '' && TL_dayKey_(v[TL_E.CLOSED]) === checkKey;
+      });
+      if (closedY.length) {
+        sections.push({ title: '🟢 ' + checkWhen + ' 結案的：' + closedY.length + ' 件（處理得不好，就到表格把「處理階段」改成「退回重做」，在「開會意見」寫原因）',
+          groups: TL_groupErr_(closedY, TL_closedBrief_) });
+        subj.push('昨天結案 ' + closedY.length + ' 件');
+      }
     }
     if (csOpen.length) {
       sections.push({ title: '🔴 客服・採購交接還沒人接：' + csOpen.length + ' 件（採購、報價、詢價、詢品等，請負責的人到表格接手）', items: csOpen.map(csLine) });
@@ -702,6 +714,13 @@ function TL_dayHead_(k) {
   if (!m) return String(k);
   var d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
   return Number(m[2]) + '/' + Number(m[3]) + '（週' + '日一二三四五六'.charAt(d.getDay()) + '）';
+}
+
+// 已結案的一件：問題【誰】當下：…；改善：…
+function TL_closedBrief_(v) {
+  var cut = function (x) { x = String(x).replace(/\s+/g, ' ').trim(); return x.length > 60 ? x.slice(0, 60) + '…' : x; };
+  return TL_errBrief_(v) + '【' + (v[TL_E.WHO] || '沒寫負責人') + (v[TL_E.STAGE] === '不用處理' ? '，不用處理' : '') + '】' +
+    (v[TL_E.HANDLED] ? ' 當下：' + cut(v[TL_E.HANDLED]) : '') + (v[TL_E.IMPROVE] ? ' ／改善：' + cut(v[TL_E.IMPROVE]) : '');
 }
 
 function TL_errBrief_(v) {
