@@ -241,8 +241,10 @@ function checkPriceReminder() {
 /* 「車次沒分完」：每天凌晨 01:00 左右檢查一次，有沒處理的才寄，只寄客服。
  * 2026-12-04 擁有者要求：車次分配是日常作業，只寄客服（原本寄擁有者）。
  * 2026-12-07 擁有者要求：只在凌晨 1 點寄（拿掉 10:00、16:00、19:00、00:30）。 */
+/* 2026-12-20 擁有者要求：改寄主任、生產部和客服（priceRemindTo_＝人員名單生產／理貨＋客服）；
+ * 只報到貨日在最近 3 天（今天、昨天、前天）的批次，舊的不再天天重寄（12/8 那批從 12/12 起每天重報）。 */
 function checkAllocMissed() {
-  allocMissedMail_(staffTo_());
+  allocMissedMail_(priceRemindTo_() || staffTo_());
 }
 /* ===== 常態 OK 清單「待審核」提醒信：寄給主管＋客服 =====
  * 收件人＝指令碼屬性 SUPERVISOR_EMAIL（主管）＋ PRICE_REMIND_EMAIL（客服），重複的只寄一次（程式碼和 GitHub 都不放信箱）。
@@ -285,12 +287,14 @@ function allocMissedRows_() {
 /* 有沒處理的「車次沒分完」→ 寄一封給 to（每次排程都會寄，直到 N 欄寫了處理結果） */
 function allocMissedMail_(to) {
   var rows = []; try { rows = allocMissedRows_(); } catch (e) { return 0; }
+  var since = Utilities.formatDate(new Date(Date.now() - 2 * 86400000), TIME_ZONE, 'yyyy-MM-dd');
+  rows = rows.filter(function (r) { return String(r[1] || '').trim() >= since; });
   if (!rows.length || !to) return rows.length;
   MailApp.sendEmail(to, '🚨 馬可：出貨單車次沒分完 ' + rows.length + ' 筆，請確認',
     rows.map(function (r) { return '・' + r[1] + ' ' + r[3] + '：' + r[7]; }).join('\n') +
     '\n\n請到後台「出貨批次 → 車次分配」看這一批：還有沒分配的就手動分好、出貨單重新產生；已經都分好了就是沒問題。' +
     '\n確認後到「異常紀錄」分頁，在那一列的 N 欄「追蹤結果」寫結果（例如：已手動分好／後台已全部分好），就不會再寄：\n' + OK_SHEET_URL +
-    '\n\n（這封信由 Apps Script「每日報價自動備份」寄給客服，每天凌晨 01:00 左右檢查）');
+    '\n\n（這封信由 Apps Script「每日報價自動備份」寄給主任、生產部和客服，每天凌晨 01:00 左右檢查；只列最近 3 天到貨的批次）');
   return rows.length;
 }
 /* 「異常紀錄」裡會計按「有錯，要更改」的（處理結果以「確認有錯」開頭）、N 欄「追蹤結果」還沒寫的 → 待追蹤筆數（2026-11-27 使用者要求：有錯要有人追） */
