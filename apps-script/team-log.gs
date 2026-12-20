@@ -658,6 +658,164 @@ function TL_buildQuality_(errRows, now, buyers, link) {
     (ours.length + others.length ? '｜之前還沒結案 ' + (ours.length + others.length) + ' 件' : ''), text: b.text, html: b.html };
 }
 
+/* ================= 原料問題（2026-12-20 擁有者交代） =================
+ * 原料問題＝疏失類型「品質不良」、責任部門「採購」的件。收件人＝「下拉選單設定」G 欄「採購」的負責人（王董、阿佑）。
+ *   1. 馬上通知：新登記（或之後改成採購）的原料問題，每 10 分鐘看一次，一件只寄一次（寄過的記在指令碼屬性 TL_RAW_SENT）。
+ *   2. 原料問題清單：每天 08:00、16:00 各一封，沒有也寄。三段：🆕 新增、🟡 還沒解決（第幾天，舊的在前）、✅ 解決的。
+ *   回覆方式：阿佑直接更新表格（為什麼會發生、改善做法、結案），信裡沒有按鈕。不加新欄位，信寫短，不給王董壓力。
+ *   還沒切正式前：只有 TL_testRawMail 會寄（只寄給執行的人），排程照舊寄舊的品質彙整。 */
+var TL_RAW_PROP = 'TL_RAW_SENT';
+
+function TL_isRaw_(v) {
+  return v[TL_E.WHAT] !== '' && v[TL_E.TYPE] === TL.QUALITY && String(v[TL_E.DEPT]).trim() === '採購';
+}
+
+// 認一件用的鍵：日期＋客戶＋問題（不用列號，排序後列號會變）
+function TL_rawKey_(v) {
+  return [TL_dayKey_(v[TL_E.DATE]), String(v[TL_E.CUST]).trim(), String(v[TL_E.WHAT]).replace(/\s+/g, '').slice(0, 30)].join('|');
+}
+
+// 「客戶反映大白菜有蟲洞和黑心」→「大白菜有蟲洞和黑心」
+function TL_rawWhat_(v, n) {
+  var s = String(v[TL_E.WHAT]).replace(/\s+/g, ' ').trim().replace(/^(客戶|客人)(反映|反應|說)[：:，,]?\s*/, '');
+  n = n || 40;
+  return s.length > n ? s.slice(0, n) + '…' : s;
+}
+
+function TL_rawDays_(v, now) {
+  var k = TL_dayKey_(v[TL_E.DATE]);
+  if (!k) return 0;
+  var d0 = new Date(k.replace(/\//g, '-') + 'T00:00:00+08:00').getTime();
+  var d1 = new Date(Utilities.formatDate(now, TL.TZ, 'yyyy/MM/dd').replace(/\//g, '-') + 'T00:00:00+08:00').getTime();
+  return Math.max(1, Math.round((d1 - d0) / 86400000));
+}
+
+function TL_cut_(x, n) {
+  x = String(x || '').replace(/\s+/g, ' ').trim();
+  return x.length > n ? x.slice(0, n) + '…' : x;
+}
+
+// 信的外框（跟主管週會信同一套樣式：綠色標題列、白底、色塊）
+function TL_rawHtml_(title, sub, blocks, link) {
+  return '<div style="background:#eef1f4;padding:16px 0;font-family:\'Microsoft JhengHei\',\'PingFang TC\',Arial,sans-serif;color:#1f2933;">' +
+    '<table role="presentation" width="100%" cellpadding="0" cellspacing="0"><tr><td align="center">' +
+    '<table role="presentation" width="600" cellpadding="0" cellspacing="0" style="max-width:600px;background:#fff;border-radius:10px;">' +
+    '<tr><td style="background:#2f6b3a;padding:16px 20px;color:#fff;border-radius:10px 10px 0 0;">' +
+    '<div style="font-size:20px;font-weight:bold;">' + TL_esc_(title) + '</div>' +
+    (sub ? '<div style="font-size:13px;margin-top:4px;opacity:.9;">' + TL_esc_(sub) + '</div>' : '') + '</td></tr>' +
+    blocks.join('') +
+    '<tr><td align="center" style="padding:8px 16px 18px;"><a href="' + link + '" style="display:inline-block;background:#2b6cb0;color:#fff;text-decoration:none;border-radius:6px;padding:10px 18px;font-size:14px;">📋 打開疏失表</a></td></tr>' +
+    '</table></td></tr></table></div>';
+}
+
+function TL_rawBox_(title, color, bg, lines) {
+  return '<tr><td style="padding:12px 16px 0;"><div style="background:' + bg + ';border-left:4px solid ' + color + ';border-radius:6px;padding:10px 14px;">' +
+    '<div style="font-size:15px;font-weight:bold;margin-bottom:4px;">' + TL_esc_(title) + '</div>' +
+    '<div style="font-size:14px;line-height:1.8;">' + lines.join('<br>') + '</div></div></td></tr>';
+}
+
+/* ---------- 1. 馬上通知（一件一封） ---------- */
+function TL_buildRawNew_(v, link) {
+  var what = TL_rawWhat_(v, 30), cust = String(v[TL_E.CUST] || '').trim();
+  var rows = [['📅 日期', TL_dayHead_(TL_dayKey_(v[TL_E.DATE]))], ['🏠 客戶', cust || '（沒寫）'], ['🥬 問題', TL_rawWhat_(v, 200)],
+    ['🛠 當下處理', TL_cut_(v[TL_E.HANDLED], 120) || '（還沒寫）']];
+  if (String(v[TL_E.PHOTO]).trim()) rows.push(['📷 照片', '有，請到疏失表看']);
+  var html = TL_rawHtml_('🥬 原料問題', '剛剛登記，請採購看一下', [
+    '<tr><td style="padding:12px 16px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;border:1px solid #e5e7eb;border-radius:8px;">' +
+    rows.map(function (r) { return '<tr><td style="padding:8px 12px;width:110px;color:#6b7280;vertical-align:top;">' + r[0] + '</td><td style="padding:8px 12px;">' + TL_esc_(r[1]) + '</td></tr>'; }).join('') +
+    '</table></td></tr>',
+    '<tr><td style="padding:10px 16px 0;font-size:13px;color:#6b7280;">處理情形請更新在疏失表（為什麼會發生、改善做法、結案）。這件只會寄這一封，之後每天 08:00、16:00 的原料問題清單會列到解決為止。</td></tr>'], link);
+  var text = rows.map(function (r) { return r[0] + '：' + r[1]; }).join('\n') +
+    '\n\n處理情形請更新在疏失表（為什麼會發生、改善做法、結案）。這件只會寄這一封，之後每天 08:00、16:00 的原料問題清單會列到解決為止。\n疏失表：' + link;
+  return { subject: '【原料問題】' + what + (cust ? '｜' + cust : ''), text: text, html: html };
+}
+
+// 每 10 分鐘：新的原料問題寄出去。testTo：只寄給這個人、不記「寄過」
+function TL_rawNotify_(testTo) {
+  var ss = SpreadsheetApp.openById(TL.SS_ID), props = PropertiesService.getScriptProperties();
+  var rows = TL_rows_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length).filter(TL_isRaw_);
+  if (testTo) rows.reverse();
+  var raw = props.getProperty(TL_RAW_PROP), sent = raw ? JSON.parse(raw) : null, first = !sent;
+  sent = sent || {};
+  var link = TL_errLink_(ss), to = testTo ? [testTo] : TL_mailsOf_(TL_people_(ss), TL_deptOwners_(ss)['採購']);
+  var n = 0;
+  rows.forEach(function (v) {
+    var k = TL_rawKey_(v);
+    if (!testTo && sent[k]) return;
+    if (TL_isClosed_(TL.ERR, v)) { if (!testTo) sent[k] = TL_today_(); return; } // 已經結案的不用通知
+    if (first && !testTo) { sent[k] = TL_today_(); return; }                     // 第一次啟用：之前的件只記下來，不寄
+    if (!to.length || (testTo && n)) return;                                       // 測試只寄最新的一件當樣本
+    var m = TL_buildRawNew_(v, link);
+    MailApp.sendEmail({ to: to.join(','), subject: m.subject + (testTo ? '（測試）' : ''), body: m.text, htmlBody: m.html, name: '記錄表提醒' });
+    if (!testTo) sent[k] = TL_today_();
+    n++;
+  });
+  if (!testTo) {
+    var cut = Utilities.formatDate(new Date(Date.now() - 90 * 86400000), TL.TZ, 'yyyy/MM/dd');
+    Object.keys(sent).forEach(function (k) { if (sent[k] < cut) delete sent[k]; });
+    props.setProperty(TL_RAW_PROP, JSON.stringify(sent));
+  }
+  return n;
+}
+
+/* ---------- 2. 原料問題清單（08:00、16:00） ---------- */
+function TL_buildRawList_(errRows, now, link) {
+  var am = Number(Utilities.formatDate(now, TL.TZ, 'H')) < 12;
+  var day = am ? new Date(now.getTime() - 24 * 3600 * 1000) : now, key = Utilities.formatDate(day, TL.TZ, 'yyyy/MM/dd');
+  var when = am ? '昨天' : '今天', fresh = [], open = [], solved = [];
+  errRows.forEach(function (v) {
+    if (!TL_isRaw_(v)) return;
+    var closed = TL_isClosed_(TL.ERR, v);
+    if (closed) { if (v[TL_E.CLOSED] !== '' && TL_dayKey_(v[TL_E.CLOSED]) === key) solved.push(v); return; }
+    if (TL_dayKey_(v[TL_E.DATE]) === key) fresh.push(v); else open.push(v);
+  });
+  open.sort(function (a, b) { return TL_dayKey_(a[TL_E.DATE]) < TL_dayKey_(b[TL_E.DATE]) ? -1 : 1; });
+  var line = function (v, extra) {
+    var cust = String(v[TL_E.CUST] || '').trim();
+    return { html: '<b>' + TL_esc_(TL_rawWhat_(v)) + '</b>' + (cust ? '｜' + TL_esc_(cust) : '') + (extra ? '<br><span style="color:#6b7280;font-size:13px;">' + TL_esc_(extra) + '</span>' : ''),
+      text: '・' + TL_rawWhat_(v) + (cust ? '｜' + cust : '') + (extra ? '\n　' + extra : '') };
+  };
+  var dayTag = function (v) {
+    var d = TL_rawDays_(v, now), c = d >= 7 ? '#c0392b' : d >= 3 ? '#e67e22' : '#f39c12';
+    return '<span style="background:' + c + ';color:#fff;border-radius:10px;padding:1px 8px;font-size:12px;">第 ' + d + ' 天</span> ';
+  };
+  var secs = [];
+  if (fresh.length) secs.push({ t: '🆕 ' + when + '新增：' + fresh.length + ' 件', c: '#2b6cb0', bg: '#eaf4ff', items: fresh.map(function (v) {
+    return line(v, v[TL_E.HANDLED] ? '當下：' + TL_cut_(v[TL_E.HANDLED], 40) : ''); }) });
+  if (open.length) secs.push({ t: '🟡 還沒解決：' + open.length + ' 件（舊的在前）', c: '#e67e22', bg: '#fff6e0', items: open.map(function (v) {
+    var l = line(v, v[TL_E.IMPROVE] ? '改善：' + TL_cut_(v[TL_E.IMPROVE], 40) : v[TL_E.WHY] ? '原因：' + TL_cut_(v[TL_E.WHY], 40) : '還沒寫原因、改善');
+    return { html: dayTag(v) + l.html, text: '・第 ' + TL_rawDays_(v, now) + ' 天 ' + l.text.slice(1) }; }) });
+  if (solved.length) secs.push({ t: '✅ ' + when + '解決的：' + solved.length + ' 件', c: '#2f6b3a', bg: '#eaf6ec', items: solved.map(function (v) {
+    return line(v, v[TL_E.IMPROVE] ? '改善：' + TL_cut_(v[TL_E.IMPROVE], 40) : ''); }) });
+  var md = Utilities.formatDate(now, TL.TZ, 'M/d') + (am ? ' 早上' : ' 下午');
+  var none = !secs.length;
+  var html = TL_rawHtml_('🥬 原料問題清單', md + (none ? '' : '｜新增 ' + fresh.length + '・還沒解決 ' + open.length + '・解決 ' + solved.length),
+    none ? ['<tr><td style="padding:16px;font-size:15px;">✅ 目前沒有原料問題。</td></tr>']
+         : secs.map(function (s) { return TL_rawBox_(s.t, s.c, s.bg, s.items.map(function (i) { return i.html; })); })
+           .concat(['<tr><td style="padding:10px 16px 0;font-size:13px;color:#6b7280;">處理情形請阿佑更新在疏失表；寫好改善做法、結案，就會移到「解決的」，隔天不再出現。</td></tr>']), link);
+  var text = none ? '✅ 目前沒有原料問題。' : secs.map(function (s) { return s.t + '\n' + s.items.map(function (i) { return i.text; }).join('\n'); }).join('\n\n') +
+    '\n\n處理情形請阿佑更新在疏失表；寫好改善做法、結案，就會移到「解決的」，隔天不再出現。';
+  return { subject: '【原料問題清單】' + md + '｜' + (none ? '目前沒有原料問題' : '新增 ' + fresh.length + '・還沒解決 ' + open.length + '・解決 ' + solved.length),
+    text: text + '\n疏失表：' + link, html: html, count: fresh.length + open.length + solved.length };
+}
+
+function TL_sendRawList_(testTo, now) {
+  var ss = SpreadsheetApp.openById(TL.SS_ID);
+  var to = testTo ? [testTo] : TL_mailsOf_(TL_people_(ss), TL_deptOwners_(ss)['採購']);
+  if (!to.length) { console.warn('原料問題清單：採購負責人沒有信箱可以寄'); return false; }
+  var m = TL_buildRawList_(TL_rows_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length), now || new Date(), TL_errLink_(ss));
+  MailApp.sendEmail({ to: to.join(','), subject: m.subject + (testTo ? '（測試）' : ''), body: m.text, htmlBody: m.html, name: '記錄表提醒' });
+  return true;
+}
+
+// 測試：只寄給執行的人。會寄：每件還沒結案的原料問題各一封「馬上通知」的樣子＋早上 8 點、下午 4 點的清單各一封
+function TL_testRawMail() {
+  var me = Session.getEffectiveUser().getEmail(), today = TL_today_().replace(/\//g, '-');
+  TL_rawNotify_(me);
+  TL_sendRawList_(me, new Date(today + 'T08:00:00+08:00'));
+  TL_sendRawList_(me, new Date(today + 'T16:00:00+08:00'));
+}
+
 // 段落 → 信的內容。段落：{title, items:[字]} 或 {title, groups:TL_groupErr_ 的結果}
 function TL_mailBody_(sections, link) {
   var text = [], html = [];
