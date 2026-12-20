@@ -715,38 +715,65 @@ function TL_rawBox_(title, color, bg, lines) {
 }
 
 /* ---------- 1. 馬上通知（一件一封） ---------- */
-function TL_buildRawNew_(v, link) {
+function TL_buildRawNew_(v, link, photos) {
+  photos = photos || [];
   var what = TL_rawWhat_(v, 30), cust = String(v[TL_E.CUST] || '').trim();
   var rows = [['📅 日期', TL_dayHead_(TL_dayKey_(v[TL_E.DATE]))], ['🏠 客戶', cust || '（沒寫）'], ['🥬 問題', TL_rawWhat_(v, 200)],
     ['🛠 當下處理', TL_cut_(v[TL_E.HANDLED], 120) || '（還沒寫）']];
-  if (String(v[TL_E.PHOTO]).trim()) rows.push(['📷 照片', '有，請到疏失表看']);
+  if (String(v[TL_E.PHOTO]).trim()) rows.push(['📷 照片', photos.length ? photos.length + ' 張，在下面' : '有，請到疏失表看']);
   var html = TL_rawHtml_('🥬 原料問題', '剛剛登記，請採購看一下', [
     '<tr><td style="padding:12px 16px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="font-size:14px;border:1px solid #e5e7eb;border-radius:8px;">' +
     rows.map(function (r) { return '<tr><td style="padding:8px 12px;width:110px;color:#6b7280;vertical-align:top;">' + r[0] + '</td><td style="padding:8px 12px;">' + TL_esc_(r[1]) + '</td></tr>'; }).join('') +
     '</table></td></tr>',
+    photos.length ? '<tr><td style="padding:12px 16px 0;">' + photos.map(function (p, i) {
+      return '<img src="cid:p' + i + '" alt="照片' + (i + 1) + '" style="display:block;width:100%;max-width:560px;border-radius:8px;margin-bottom:8px;">'; }).join('') + '</td></tr>' : '',
     '<tr><td style="padding:10px 16px 0;font-size:13px;color:#6b7280;">處理情形請更新在疏失表（為什麼會發生、改善做法、結案）。這件只會寄這一封，之後每天 08:00、16:00 的原料問題清單會列到解決為止。</td></tr>'], link);
   var text = rows.map(function (r) { return r[0] + '：' + r[1]; }).join('\n') +
     '\n\n處理情形請更新在疏失表（為什麼會發生、改善做法、結案）。這件只會寄這一封，之後每天 08:00、16:00 的原料問題清單會列到解決為止。\n疏失表：' + link;
-  return { subject: '【原料問題】' + what + (cust ? '｜' + cust : ''), text: text, html: html };
+  var inline = {};
+  photos.forEach(function (p, i) { inline['p' + i] = p; });
+  return { subject: '【原料問題】' + what + (cust ? '｜' + cust : ''), text: text, html: html, inline: inline };
+}
+
+// 照片欄的雲端硬碟連結 → 圖片（最多 4 張、合計 15 MB 以內；讀不到的跳過）
+function TL_rawPhotos_(sh, r) {
+  var out = [], total = 0;
+  TL_photoLinksOf_(sh.getRange(r, TL_E.PHOTO + 1)).links.slice(0, 4).forEach(function (l) {
+    var m = String(l.url).match(/\/d\/([\w-]{20,})|[?&]id=([\w-]{20,})/);
+    if (!m) return;
+    try {
+      var b = DriveApp.getFileById(m[1] || m[2]).getBlob(), size = b.getBytes().length;
+      if (!/^image\//.test(b.getContentType()) || total + size > 15 * 1024 * 1024) return;
+      total += size; out.push(b);
+    } catch (e) { console.warn('照片讀不到：' + e); }
+  });
+  return out;
 }
 
 // 每 10 分鐘：新的原料問題寄出去。testTo：只寄給這個人、不記「寄過」
 function TL_rawNotify_(testTo) {
   var ss = SpreadsheetApp.openById(TL.SS_ID), props = PropertiesService.getScriptProperties();
-  var rows = TL_rows_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length).filter(TL_isRaw_);
+  var sh = ss.getSheetByName(TL.ERR);
+  var all = TL_rows_(sh, TL_ERR_COLS.length).map(function (v, i) { return { v: v, r: TL.FIRST + i }; });
+  var rows = all.filter(function (x) { return TL_isRaw_(x.v); });
   if (testTo) rows.reverse();
   var raw = props.getProperty(TL_RAW_PROP), sent = raw ? JSON.parse(raw) : null, first = !sent;
   sent = sent || {};
   var link = TL_errLink_(ss), to = testTo ? [testTo] : TL_mailsOf_(TL_people_(ss), TL_deptOwners_(ss)['採購']);
   var n = 0;
-  rows.forEach(function (v) {
-    var k = TL_rawKey_(v);
+  rows.forEach(function (x) {
+    var v = x.v, k = TL_rawKey_(v);
     if (!testTo && sent[k]) return;
     if (TL_isClosed_(TL.ERR, v)) { if (!testTo) sent[k] = TL_today_(); return; } // 已經結案的不用通知
     if (first && !testTo) { sent[k] = TL_today_(); return; }                     // 第一次啟用：之前的件只記下來，不寄
     if (!to.length || (testTo && n)) return;                                       // 測試只寄最新的一件當樣本
-    var m = TL_buildRawNew_(v, link);
-    MailApp.sendEmail({ to: to.join(','), subject: m.subject + (testTo ? '（測試）' : ''), body: m.text, htmlBody: m.html, name: '記錄表提醒' });
+    var pr = x.r;
+    if (testTo && !String(v[TL_E.PHOTO]).trim()) { // 測試：這件沒有照片，借最近一件有照片的紀錄示範照片的樣子
+      var withPhoto = all.filter(function (y) { return String(y.v[TL_E.PHOTO]).trim(); }).pop();
+      if (withPhoto) { pr = withPhoto.r; v = v.slice(); v[TL_E.PHOTO] = withPhoto.v[TL_E.PHOTO]; }
+    }
+    var m = TL_buildRawNew_(v, link, TL_rawPhotos_(sh, pr));
+    MailApp.sendEmail({ to: to.join(','), subject: m.subject + (testTo ? '（測試）' : ''), body: m.text, htmlBody: m.html, inlineImages: m.inline, name: '記錄表提醒' });
     if (!testTo) sent[k] = TL_today_();
     n++;
   });
