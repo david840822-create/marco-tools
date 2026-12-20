@@ -395,7 +395,7 @@ function TL_sendPassOn_(ss, mails) {
         { title: '轉過來的原因', items: [m.line] },
         { title: '接下來', items: [m.decide ? '到表格把「責任部門」改成要處理的部門，系統就會轉過去；要自己處理就不用改。'
           : '請到表格處理、寫改善做法後結案。真的不是你的，「處理階段」選「不是我的」，並填原因和部門。'] }
-      ], link);
+      ], link, { title: m.decide ? '🙋 疏失被退回，請你決定' : '🔁 有一件疏失轉給你', now: new Date() });
       MailApp.sendEmail({ to: to.join(','), subject: '【記錄表】' + (m.decide ? '疏失被退回，請你決定給誰' : '有一件疏失轉給你') +
         '：' + (m.v[TL_E.CUST] ? m.v[TL_E.CUST] + ' ' : '') + String(m.v[TL_E.WHAT]).replace(/\s+/g, ' ').slice(0, 25), body: body.text, htmlBody: body.html, name: '記錄表提醒' });
     } catch (x) { console.error('轉件通知沒寄成功：' + x); }
@@ -511,7 +511,7 @@ function TL_sendReminder_(testOnlyMe, now, qualitySent) {
   TL_migrateErrLayout_(ss);
   var me = Session.getEffectiveUser().getEmail();
   var mails = TL_buildReminders_({
-    errRows: TL_rows_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length),
+    errRows: TL_rowsR_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length), photoOf: TL_photoGetter_(ss.getSheetByName(TL.ERR)),
     csRows: TL_rows_(ss.getSheetByName(TL.CS), TL_CS_COLS.length),
     people: TL_people_(ss), owners: TL_deptOwners_(ss), me: me, now: now || new Date(), link: TL_errLink_(ss),
     qualitySent: !!qualitySent, test: !!testOnlyMe
@@ -519,7 +519,7 @@ function TL_sendReminder_(testOnlyMe, now, qualitySent) {
   if (testOnlyMe) mails = mails.filter(function (m) { return m.to === me; });
   mails.forEach(function (m) {
     try {
-      MailApp.sendEmail({ to: m.to, subject: m.subject + (testOnlyMe ? '（測試）' : ''), body: m.text, htmlBody: m.html, name: '記錄表提醒' });
+      MailApp.sendEmail({ to: m.to, subject: m.subject + (testOnlyMe ? '（測試）' : ''), body: m.text, htmlBody: m.html, inlineImages: m.inline, name: '記錄表提醒' });
     } catch (x) { console.error('提醒信有一封沒寄成功：' + x); }
   });
 }
@@ -616,8 +616,8 @@ function TL_buildReminders_(o) {
       subj.push('客服・採購交接還沒人接 ' + csOpen.length + ' 件');
     }
     if (!sections.length && !(o.test && isMe)) return; // 沒有要處理的事 → 不寄
-    var b = TL_mailBody_(sections, o.link);
-    out.push({ to: p.mail, subject: '【記錄表提醒】' + md + ' ' + (subj.join('｜') || '目前沒有待處理'), text: b.text, html: b.html });
+    var b = TL_mailBody_(sections, o.link, { title: '📋 記錄表提醒', sub: md + (isToday ? ' 下午' : ' 早上') + '｜' + (subj.join('・') || '目前沒有待處理'), now: o.now, photoOf: o.photoOf });
+    out.push({ to: p.mail, subject: '【記錄表提醒】' + md + ' ' + (subj.join('｜') || '目前沒有待處理'), text: b.text, html: b.html, inline: b.inline });
   });
   return out;
 }
@@ -653,7 +653,7 @@ function TL_buildQuality_(errRows, now, buyers, link) {
     : { title: '✅ 昨天 ' + TL_dayHead_(yKey) + ' 沒有新的品質問題', items: [] }];
   if (ours.length) sections.push({ title: '🟡 還沒結案，請你們處理：' + ours.length + ' 件', groups: TL_groupErr_(ours, brief) });
   if (others.length) sections.push({ title: '👀 還沒結案，其他人負責（給你們參考）：' + others.length + ' 件', groups: TL_groupErr_(others, brief) });
-  var b = TL_mailBody_(sections, link);
+  var b = TL_mailBody_(sections, link, { title: '🥬 品質問題彙整', now: now });
   return { subject: '【品質問題彙整】' + Utilities.formatDate(now, TL.TZ, 'M/d') + ' 昨天' + (fresh.length ? '新增 ' + fresh.length + ' 件' : '沒有新增') +
     (ours.length + others.length ? '｜之前還沒結案 ' + (ours.length + others.length) + ' 件' : ''), text: b.text, html: b.html };
 }
@@ -844,31 +844,82 @@ function TL_testRawMail() {
 }
 
 // 段落 → 信的內容。段落：{title, items:[字]} 或 {title, groups:TL_groupErr_ 的結果}
-function TL_mailBody_(sections, link) {
-  var text = [], html = [];
+// 2026-12-21 擁有者要求：信改成卡片、圖示排版（比照主管週會信），有照片就放進信裡，一眼看到所有問題。
+// opt（可省略）：{title, sub, now, photoOf(v)→[圖片]}。回 {text, html, inline}（inline 給 MailApp 的 inlineImages）
+var TL_MAIL_PHOTO_MAX = 6;
+function TL_mailBody_(sections, link, opt) {
+  opt = opt || {};
+  var text = [], blocks = [], inline = {}, nPhoto = 0, morePhoto = false;
+  var color = function (t) {
+    var c = String(t).charAt(0);
+    if (/^⚠|^🔴|^🙋/.test(t)) return ['#c0392b', '#fff4f2'];
+    if (/^🟡|^🔁/.test(t)) return ['#e67e22', '#fff6e0'];
+    if (/^🟢|^✅/.test(t)) return ['#2f6b3a', '#eaf6ec'];
+    if (/^🆕/.test(t)) return ['#2b6cb0', '#eaf4ff'];
+    return ['#9aa5b1', '#f8fafc'];
+  };
+  var tag = function (k) {
+    if (!opt.now || !/^\d{4}\/\d{2}\/\d{2}$/.test(k)) return '';
+    var d0 = new Date(k.replace(/\//g, '-') + 'T00:00:00+08:00').getTime();
+    var d1 = new Date(Utilities.formatDate(opt.now, TL.TZ, 'yyyy/MM/dd').replace(/\//g, '-') + 'T00:00:00+08:00').getTime();
+    var d = Math.max(0, Math.round((d1 - d0) / 86400000)), c = d >= 7 ? '#c0392b' : d >= 3 ? '#e67e22' : '#f39c12';
+    return d ? ' <span style="background:' + c + ';color:#fff;border-radius:10px;padding:1px 8px;font-size:12px;font-weight:normal;">第 ' + d + ' 天</span>' : '';
+  };
+  var photos = function (vs) {
+    if (!opt.photoOf) return '';
+    var out = [];
+    vs.forEach(function (v) {
+      if (!String(v[TL_E.PHOTO]).trim()) return;
+      if (nPhoto >= TL_MAIL_PHOTO_MAX) { morePhoto = true; return; }
+      (opt.photoOf(v) || []).forEach(function (b) {
+        if (nPhoto >= TL_MAIL_PHOTO_MAX) { morePhoto = true; return; }
+        var id = 'ph' + nPhoto++;
+        inline[id] = b;
+        out.push('<img src="cid:' + id + '" alt="照片" style="width:48%;max-width:270px;border-radius:6px;margin:6px 4px 0 0;vertical-align:top;">');
+      });
+    });
+    return out.length ? '<div>' + out.join('') + '</div>' : '';
+  };
   sections.forEach(function (s) {
     text.push(s.title);
-    html.push('<p style="margin:14px 0 4px"><b>' + TL_esc_(s.title) + '</b></p>');
+    var cc = color(s.title), inner = [];
     if (s.groups) {
       s.groups.forEach(function (g) {
         text.push(g.head);
-        html.push('<p style="margin:8px 0 2px 12px"><b>' + TL_esc_(g.head) + '</b></p><ul style="margin:0">');
+        inner.push('<div style="font-size:13px;color:#6b7280;margin:10px 0 4px;">📅 ' + TL_esc_(g.head) + tag(g.key) + '</div>');
         g.items.forEach(function (it) {
           text.push('・' + it.cust + '：' + it.text);
-          html.push('<li><b>' + TL_esc_(it.cust) + '</b>：' + TL_esc_(it.text) + '</li>');
+          inner.push('<div style="background:#fff;border:1px solid #e5e7eb;border-radius:8px;padding:8px 12px;margin-bottom:6px;font-size:14px;line-height:1.7;">' +
+            '<div style="font-weight:bold;">🏠 ' + TL_esc_(it.cust) + '</div>' +
+            (it.briefs || [it.text]).map(function (b) { return '<div>・' + TL_esc_(b) + '</div>'; }).join('') +
+            photos(it.vs || []) + '</div>');
         });
-        html.push('</ul>');
       });
     } else if (s.items.length) {
-      html.push('<ul style="margin:0">');
-      s.items.forEach(function (it) { text.push('・' + it); html.push('<li>' + TL_esc_(it) + '</li>'); });
-      html.push('</ul>');
+      s.items.forEach(function (it) { text.push('・' + it); inner.push('<div style="font-size:14px;line-height:1.8;">・' + TL_esc_(it) + '</div>'); });
     }
     text.push('');
+    blocks.push('<tr><td style="padding:12px 16px 0;"><div style="background:' + cc[1] + ';border-left:4px solid ' + cc[0] + ';border-radius:6px;padding:10px 14px;">' +
+      '<div style="font-size:15px;font-weight:bold;">' + TL_esc_(s.title) + '</div>' + inner.join('') + '</div></td></tr>');
   });
+  if (morePhoto) blocks.push('<tr><td style="padding:8px 16px 0;font-size:13px;color:#6b7280;">📷 還有照片沒放進來（一封最多 ' + TL_MAIL_PHOTO_MAX + ' 張），請到表格看。</td></tr>');
   text.push('細節請看表格：' + link);
-  html.push('<p style="margin-top:16px">細節請看表格：<a href="' + link + '">部門交接-每週待辦事項</a></p>');
-  return { text: text.join('\n'), html: html.join('') };
+  return { text: text.join('\n'), html: TL_rawHtml_(opt.title || '📋 記錄表', opt.sub || '', blocks, link), inline: inline };
+}
+
+// 有列號的資料列（v.__r＝第幾列），給信裡找照片用
+function TL_rowsR_(sh, n) {
+  return TL_rows_(sh, n).map(function (v, i) { v.__r = TL.FIRST + i; return v; });
+}
+
+// 照片讀一次就好（同一件會出現在好幾個人的信裡）
+function TL_photoGetter_(sh) {
+  var cache = {};
+  return function (v) {
+    if (!v.__r) return [];
+    if (!cache[v.__r]) cache[v.__r] = TL_rawPhotos_(sh, v.__r);
+    return cache[v.__r];
+  };
 }
 
 // 疏失清單分組：照日期（舊→新），同一天再照客戶排；同一天同一個客戶的問題併成一行
@@ -887,8 +938,9 @@ function TL_groupErr_(rows, brief) {
       if (b === NO_CUST) return -1;
       return a.localeCompare(b, 'zh-Hant');
     });
-    return { head: TL_dayHead_(k), items: custs.map(function (c) {
-      return { cust: c, text: byDay[k][c].map(brief || TL_errBrief_).join('；') };
+    return { head: TL_dayHead_(k), key: k, items: custs.map(function (c) {
+      var b = byDay[k][c].map(brief || TL_errBrief_);
+      return { cust: c, text: b.join('；'), briefs: b, vs: byDay[k][c] };
     }) };
   });
 }
