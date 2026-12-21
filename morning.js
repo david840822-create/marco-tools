@@ -1,5 +1,5 @@
 /* 馬可小幫手：會計早上核對（GitHub 上的 morning.js）
- * 今天到貨的訂單：
+ * 到貨日的訂單（預設今天；畫面上方可以改看過去 7 天，不能選明天以後，免得還沒送的單被改成已送達。2026-12-21）：
  *   0. 整批重量沒進後台（晚班忘了「全部確認回傳」或沒匯入）：最上面紅框，那一批先扣住、不列進下面各區（2026-12-16）
  *   1. 重量／數量可疑：跟理貨表格「匯入馬可系統」回填值比對（打錯）、秤重品沒秤、重量沒補、台斤公斤搞混、差很多
  *   2. 實價／外購品（價格 0）：列出來，等會計對照採購單補重量、價格
@@ -69,20 +69,45 @@
   box.id = 'mk-mc';
   box.style.cssText = 'position:fixed;inset:3vh 3vw;z-index:2147483647;background:#fff;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 40px rgba(0,0,0,.3);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;display:flex;flex-direction:column;';
   box.innerHTML = '<div style="display:flex;align-items:center;gap:12px;background:#2e7d4f;color:#fff;padding:8px 14px;border-radius:8px 8px 0 0">' +
-    '<b style="font-size:17px">☀️ 會計早上核對</b><span id="mk-mc-date" style="font-size:14px"></span>' + (DRY ? '<b style="background:#ffeb3b;color:#000;padding:0 8px;border-radius:4px">演練，不會真的改</b>' : '') + '<span style="flex:1"></span>' +
+    '<b style="font-size:17px">☀️ 會計早上核對</b><span id="mk-mc-date" style="font-size:14px;display:inline-flex;gap:6px;align-items:center">到貨日 ' +
+    '<button id="mk-mc-prev" style="font:inherit;font-size:13px;padding:1px 8px;cursor:pointer">◀ 前一天</button>' +
+    '<input id="mk-mc-day" type="date" style="font:inherit;padding:1px 4px;color:#222;background:#fff;border:0;border-radius:4px">' +
+    '<button id="mk-mc-today" style="font:inherit;font-size:13px;padding:1px 8px;cursor:pointer">今天</button><b id="mk-mc-wd"></b></span>' + (DRY ? '<b style="background:#ffeb3b;color:#000;padding:0 8px;border-radius:4px">演練，不會真的改</b>' : '') + '<span style="flex:1"></span>' +
     '<span style="font-size:12px;opacity:.85">只會檢查；只有勾選後按「改成已送達」才會改狀態</span>' +
     '<button id="mk-mc-x" style="background:none;border:0;color:#fff;font-size:20px;cursor:pointer">✕</button></div>' +
     '<div id="mk-mc-status" style="padding:8px 14px;color:#555;white-space:pre-line;border-bottom:1px solid #eee"></div>' +
     '<div id="mk-mc-body" style="flex:1;overflow:auto;padding:6px 14px 14px"></div>';
   document.body.appendChild(box);
-  var $ = function (id) { return document.getElementById(id); };
+  var $ = function (id) { return box.querySelector('#' + id); }; // 只找自己這個視窗：關掉重開時，舊的那次不會寫到新視窗
   $('mk-mc-x').onclick = function () { box.remove(); };
   function status(s) { $('mk-mc-status').textContent = s; }
 
+  /* 到貨日：預設今天，可以選今天和過去 BACK_DAYS 天 */
+  var BACK_DAYS = 7, RUNNING = false;
   var DATE = ymd(new Date());
-  $('mk-mc-date').textContent = '到貨日 ' + DATE;
+  function addDays(s, n) { var d = new Date(s + 'T00:00:00'); d.setDate(d.getDate() + n); return ymd(d); }
+  function daysAgo() { return Math.round((new Date(ymd(new Date()) + 'T00:00:00') - new Date(DATE + 'T00:00:00')) / 86400000); }
+  function dayName() { var n = daysAgo(); return (n === 0 ? '今天' : n === 1 ? '昨天' : '') + '（' + DATE.slice(5).replace('-', '/') + ' 週' + '日一二三四五六'.charAt(new Date(DATE + 'T00:00:00').getDay()) + '）'; }
+  function showDate() {
+    var t = ymd(new Date()), min = addDays(t, -BACK_DAYS), lock = RUNNING || BUSY;
+    $('mk-mc-day').value = DATE; $('mk-mc-day').min = min; $('mk-mc-day').max = t;
+    $('mk-mc-wd').textContent = dayName() + (DATE === t ? '' : ' ⚠ 不是今天');
+    $('mk-mc-wd').style.color = DATE === t ? '#fff' : '#ffeb3b';
+    $('mk-mc-day').disabled = lock; $('mk-mc-prev').disabled = lock || DATE <= min; $('mk-mc-today').disabled = lock || DATE === t;
+  }
+  function pickDate(d) {
+    var t = ymd(new Date());
+    if (RUNNING || BUSY || d === DATE) { showDate(); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d > t || d < addDays(t, -BACK_DAYS)) { alert('只能選今天和過去 ' + BACK_DAYS + ' 天。'); showDate(); return; }
+    if (R && R.orders.some(function (o) { return o.working; })) { alert('有訂單正在改數量，等它改完再換日期。'); showDate(); return; }
+    DATE = d;
+    run();
+  }
+  $('mk-mc-prev').onclick = function () { pickDate(addDays(DATE, -1)); };
+  $('mk-mc-today').onclick = function () { pickDate(ymd(new Date())); };
+  $('mk-mc-day').onchange = function () { pickDate(this.value); };
 
-  /* ---------- 1. 自有訂單列表：今天到貨的訂單 ---------- */
+  /* ---------- 1. 自有訂單列表：到貨日的訂單 ---------- */
   /* 後台把篩選條件存在 localStorage「defaultOrderFilterData」，打開列表時照它篩選。
    * 先暫時寫入「全部＋期望配送日期＝到貨日」，讀完再還原成原本的設定。 */
   var LS_FILTER = 'defaultOrderFilterData';
@@ -187,18 +212,37 @@
   }
   async function readBatchItems(T, date, orderIds) {
     var g = null;
-    var list = T.readBatchList(document);
+    var d0 = new Date(date + 'T00:00:00'), from = new Date(d0.getTime() - 2 * 86400000), to = new Date(d0.getTime() + 12 * 3600000);
+    function made(b) { return new Date(b.date.replace(/\//g, '-') + 'T' + (b.time || '00:00') + ':00'); }
+    var past = daysAgo() > 0, list = past ? [] : T.readBatchList(document);
     if (!list.length) {
       var f = openFrame('/delivery-batch/list');
       var lastN = -1, sameN = 0;
       await waitFor(function () { var n = T.readBatchList(f.contentDocument).length; if (n && n === lastN) sameN++; else sameN = 0; lastN = n; return sameN >= 3; }, 30000, 300);
-      list = T.readBatchList(f.contentDocument); f.remove();
+      list = T.readBatchList(f.contentDocument);
+      // 看前幾天的單：列表一頁只有 10 批，往後翻到比需要的更早為止
+      for (var pg = 0; past && pg < 12 && list.length && made(list[list.length - 1]) >= from; pg++) {
+        status('找' + dayName() + '的出貨批次…（已看 ' + list.length + ' 批）');
+        var nx = [].find.call(f.contentDocument.querySelectorAll('button'), function (b) { return /下一頁|next page/i.test(b.getAttribute('aria-label') || '') && !b.disabled; });
+        if (!nx) break;
+        var had = {}; list.forEach(function (b) { had[b.id] = 1; });
+        nx.click();
+        var more = null, sig = '', same = 0;
+        await waitFor(function () {
+          var l = T.readBatchList(f.contentDocument), k = l.map(function (b) { return b.id; }).join();
+          if (l.length && k === sig && !had[l[l.length - 1].id]) same++; else same = 0;
+          sig = k; if (same >= 3) more = l;
+          return more;
+        }, 15000, 300);
+        if (!more) break;
+        list = list.concat(more.filter(function (b) { return !had[b.id]; }));
+      }
+      f.remove();
     }
     // 到貨日前 2 天～到貨日中午建立的批次
-    var d0 = new Date(date + 'T00:00:00'), from = new Date(d0.getTime() - 2 * 86400000), to = new Date(d0.getTime() + 12 * 3600000);
     var cand = list.filter(function (b) {
       if (/已停止|已中斷/.test(b.status)) return false;
-      var t = new Date(b.date.replace(/\//g, '-') + 'T' + (b.time || '00:00') + ':00');
+      var t = made(b);
       return t >= from && t <= to;
     });
     var want = {}; orderIds.forEach(function (id) { want[id] = 1; });
@@ -235,7 +279,9 @@
     var key = getKey();
     if (!key) return { needKey: true, error: '這台電腦還沒輸入「價格密碼」，讀不到理貨表格' };
     try {
-      var r = await (await fetch(PRICE_API + '?key=' + encodeURIComponent(key) + '&action=picking&days=3', { redirect: 'follow' })).json();
+      // 網路程式找「最近 N 天改過」的理貨表格（最多 10 天）：看前幾天的單要跟著往前多找
+      var days = Math.min(10, 3 + Math.max(0, daysAgo()));
+      var r = await (await fetch(PRICE_API + '?key=' + encodeURIComponent(key) + '&action=picking&days=' + days, { redirect: 'follow' })).json();
       if (!r.ok) return r.badKey ? { needKey: true, error: '價格密碼不對，讀不到理貨表格' } : { error: r.error || '讀不到理貨表格' };
       var map = {}, box = {};
       r.rows.forEach(function (x) { map[x[0]] = { customer: x[1], name: x[2], qty: num(x[3]), unit: x[4], kg: x[5] === '' ? NaN : num(x[5]), conv: num(x[6]), isConv: String(x[7]) === '1', back: String(x[8] == null ? '' : x[8]).trim() }; });
@@ -526,6 +572,7 @@
   var BUSY = false;
   function setBusy(on) {
     BUSY = on;
+    showDate(); // 送達處理中不能換日期
     [].forEach.call(box.querySelectorAll('.mk-mc-dv,.mk-dvgo'), function (e) { e.disabled = on; });
   }
   async function deliverPicked(todo, msgEl) {
@@ -695,11 +742,13 @@
     R.batches.forEach(function (b) { b.held = !!b.bad && !b.release; b.orders.forEach(function (o) { o.held = b.held; }); });
   }
   async function run() {
+    if (RUNNING) return;
     var T0 = Date.now();
+    RUNNING = true; R = null; $('mk-mc-body').innerHTML = ''; showDate(); // 換日期時舊的先清掉，免得勾到別天的單
     try {
-      status('讀取今天到貨的訂單…');
+      status('讀取' + dayName() + '到貨的訂單…');
       var orders = (await readOrderList(DATE)).filter(function (o) { return o.status !== '已取消'; });
-      if (!orders.length) { status('今天（' + DATE + '）沒有到貨的訂單。'); return; }
+      if (!orders.length) { status(dayName() + '沒有到貨的訂單。'); return; }
       var T = await priceTools();
       var pkP = readPicking(), frP = readFreight(), lnP = readLearned();
       var bi = await readBatchItems(T, DATE, orders.map(function (o) { return o.id; }));
@@ -757,6 +806,7 @@
       var byB = {};
       orders.forEach(function (o) { if (o.batch) (byB[o.batch] = byB[o.batch] || []).push(o); });
       var batches = Object.keys(byB).sort().map(function (no) { var st = batchState(byB[no], pk); return { no: no, orders: byB[no], bad: st.bad, c: st.c }; });
+      if (!box.isConnected) return; // 核對到一半被關掉
       R = { orders: orders, freight: freight, batches: batches, pk: pk, fr: fr, skippedByLearn: skippedByLearn, learnedN: Object.keys(learned).length, secs: Math.round((Date.now() - T0) / 1000) };
       window.__MK_MC_R = R; // 給維護者除錯用
       hold();
@@ -765,6 +815,9 @@
     } catch (e) {
       status('發生錯誤：' + e.message);
       console.error(e);
+    } finally {
+      RUNNING = false;
+      showDate();
     }
   }
 
@@ -828,7 +881,7 @@
     var heldB = R.batches.filter(function (b) { return b.held; });
     var cnt = {}; os.forEach(function (o) { cnt[o.status] = (cnt[o.status] || 0) + 1; });
     var nbN = os.filter(function (o) { return o.noBatch; }).length, noRaw = os.filter(function (o) { return !o.raw; }).length;
-    status('今天到貨 ' + os.length + ' 張（' + Object.keys(cnt).map(function (k) { return k + ' ' + cnt[k]; }).join('、') + '），用時 ' + R.secs + ' 秒。' +
+    status(dayName() + '到貨 ' + os.length + ' 張（' + Object.keys(cnt).map(function (k) { return k + ' ' + cnt[k]; }).join('、') + '），用時 ' + R.secs + ' 秒。' +
       (heldB.length ? '　⚠ 有 ' + heldB.length + ' 批重量還沒進後台' : '') +
       (nbN ? '　沒批次 ' + nbN + ' 張（品項從訂單頁讀，沒有秤重資料）' : '') +
       (R.pk.error ? '\n⚠ ' + R.pk.error : '　理貨表格 ' + R.pk.files.length + ' 份') +
@@ -1093,7 +1146,7 @@
   window.__MK_MC_RENDER = function () { render(); }; // 維護者除錯用
 
   /* 測試用：window.__MK_MC_DATE 可指定到貨日 */
-  if (window.__MK_MC_DATE) { DATE = window.__MK_MC_DATE; $('mk-mc-date').textContent = '到貨日 ' + DATE; }
+  if (window.__MK_MC_DATE) { DATE = window.__MK_MC_DATE; }
   /* 測試用：只拿規則函式出來測，不跑流程 */
   if (window.__MK_MC_TEST) { box.remove(); window.__MK_MC_TEST({ asksDelivery: asksDelivery, pickupOf: pickupOf, buildFreight: buildFreight, netFee: netFee, checkItem: checkItem, batchState: batchState }); return; }
   run();
