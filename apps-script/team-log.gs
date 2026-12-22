@@ -1600,10 +1600,10 @@ function TL_setupTriggers_(ss) {
   TL_makeRemindTriggers_();
 }
 
-// 提醒信排程：每天 08:00、16:00（2026-12-07 擁有者要求，拿掉 00:00）
+// 提醒信排程：每天 08:00、16:30（2026-12-07 擁有者要求，拿掉 00:00；2026-12-22 擁有者要求下午那封從 16:00 改 16:30）
 function TL_makeRemindTriggers_() {
   ScriptApp.newTrigger('TL_remind').timeBased().atHour(8).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
-  ScriptApp.newTrigger('TL_remind').timeBased().atHour(16).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+  ScriptApp.newTrigger('TL_remind').timeBased().atHour(16).nearMinute(30).everyDays(1).inTimezone(TL.TZ).create();
 }
 
 // 在編輯器手動執行：只重建提醒信排程＋更新人員名單 C1 的說明（不動其他設定、不寄信）
@@ -1613,9 +1613,9 @@ function TL_resetReminderTriggers() {
   });
   TL_makeRemindTriggers_();
   var sh = SpreadsheetApp.openById(TL.SS_ID).getSheetByName(TL.PEOPLE);
-  if (sh) sh.getRange('C1').setNote('每天 08:00、16:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
+  if (sh) sh.getRange('C1').setNote('每天 08:00、16:30 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
   var n = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'TL_remind'; }).length;
-  Logger.log('提醒信排程已重建：08:00、16:00（共 ' + n + ' 個）');
+  Logger.log('提醒信排程已重建：08:00、16:30（共 ' + n + ' 個）');
 }
 
 /* ================= 記錄小幫手（ChatGPT 自訂 GPT）收件口 =================
