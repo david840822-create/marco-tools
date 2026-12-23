@@ -1742,7 +1742,8 @@ function TL_apiAdd_(ss, b) {
   var dept = '', owner = '';
   if (isErr) {
     dept = String(b.dept || '').trim();
-    if (TL_listCol_(ss, 2).indexOf(dept) < 0) dept = TL_guessDept_(type, what);
+    // 2026-12-23 擁有者要求：小幫手送「待確認」不能直接算到擁有者頭上。先用類型判斷；判斷不出來就留空（還沒指派，請登記的人選）
+    if (dept === TL.UNSURE || TL_listCol_(ss, 2).indexOf(dept) < 0) dept = TL_guessDept_(type, what);
     owner = TL_deptOwners_(ss)[dept] || '';
     if (!dept) missing.push('責任部門');
   }
