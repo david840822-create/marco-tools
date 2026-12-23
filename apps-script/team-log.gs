@@ -48,7 +48,7 @@ var TL = {
   TZ: 'Asia/Taipei',
   ERR_TYPES: ['數量錯', '品項錯', '秤重錯', '漏送、少送', '送錯客戶', '價格、報價錯', '品質不良',
     '延遲送達', '單據或系統登打錯', '採購問題（缺貨、叫錯貨）', '其他'],
-  DEPTS: ['採購', '行政', '生產（理貨）', '物流', '會計', '客服', '業務', '門市', '外部（廠商、客人）', '待確認'],
+  DEPTS: ['採購', '行政', '生產（理貨）', '物流', '會計', '客服', '業務', '門市', '外部（廠商、客人）', '待確認', '台中採購'],
   ERR_STAGES: ['處理中', '結案', '不是我的', '退回重做', '不用處理'],
   NOT_MINE: '不是我的',
   UNSURE: '待確認',       // 這個「部門」的負責人＝最後決定的人（第二次被退、不知道給誰）
@@ -295,12 +295,25 @@ function TL_deptOwners_(ss) {
   return map;
 }
 
+// 2026-12-23 擁有者要求：行政沒有 key 單的，一律算晚班（晚班行政由生產部負責）
+function TL_noKeyIn_(what) {
+  return /(沒有?|未|漏)\s*(key|打|建|接)\s*(到|進|in)?\s*單|採購單.{0,3}(未見|沒有|沒看到|查無)/i.test(String(what || ''));
+}
+
+// 小幫手送來的部門再對一次規則（它分不出「採購」和「台中採購」）
+function TL_fixDept_(dept, type, what) {
+  if ((dept === '行政' || dept === '採購' || dept === '台中採購') && TL_noKeyIn_(what)) return '生產（理貨）';
+  if (dept === '採購' && String(type || '').indexOf('採購問題') === 0) return '台中採購';
+  return dept;
+}
+
 // 用類型（品質不良再看內容）猜部門；沒把握回 ''
 function TL_guessDept_(type, what) {
   type = String(type || ''); what = String(what || '');
+  if (TL_noKeyIn_(what)) return '生產（理貨）';
   if (type === '數量錯') return '生產（理貨）';
   if (type === '單據或系統登打錯') return '行政';
-  if (type.indexOf('採購問題') === 0) return '採購';
+  if (type.indexOf('採購問題') === 0) return '台中採購'; // 2026-12-23 擁有者要求：缺貨、叫錯貨只給台中採購；品質不良照舊給「採購」
   if (type === TL.QUALITY) {
     if (/切開|內部|裡面|黑心|過熟|蟲/.test(what)) return '採購';            // 外表看不出來的
     if (/壓|撞|破|損壞|表面|表皮|外觀|爛/.test(what)) return '生產（理貨）'; // 一看就知道、出貨前沒挑出來的
@@ -1744,6 +1757,7 @@ function TL_apiAdd_(ss, b) {
     dept = String(b.dept || '').trim();
     // 2026-12-23 擁有者要求：小幫手送「待確認」不能直接算到擁有者頭上。先用類型判斷；判斷不出來就留空（還沒指派，請登記的人選）
     if (dept === TL.UNSURE || TL_listCol_(ss, 2).indexOf(dept) < 0) dept = TL_guessDept_(type, what);
+    dept = TL_fixDept_(dept, type, what);
     owner = TL_deptOwners_(ss)[dept] || '';
     if (!dept) missing.push('責任部門');
   }
