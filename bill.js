@@ -437,7 +437,7 @@
     window.__MK_BILL_R = list.map(function (g) { return { due: g.due, n: g.pick.length, r: g.result }; });
     BUSY = false; $('mk-b-m').disabled = false;
     b.textContent = '完成'; b.style.background = '#888'; $('mk-b-gm').textContent = '';
-    status((stop ? '⚠ ' + stop + '\n' : '') + (DRY ? '演練' : '生成') + '完成：成功 ' + okN + ' 家，沒完成 ' + (list.length - okN) + ' 家。要繼續做別家，請再按「開始檢查」（已出帳的不會再出現）。');
+    status((stop ? '⚠ ' + stop + '\n' : '') + (DRY ? '演練' : '生成') + '完成：成功 ' + okN + ' 家，沒完成 ' + (list.length - okN) + ' 家。要繼續做別家，請再按「開始檢查」（已出帳的不會再出現）。\n要印帳單、明細、收據、信封：馬可小幫手 →「月結文件」。');
   }
 
   window.__MK_BILL = { run: run, go: go, groups: function () { return G; }, periodOf: periodOf, dueOf: dueOf, norm: norm };

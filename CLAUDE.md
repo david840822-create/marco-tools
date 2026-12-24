@@ -73,6 +73,12 @@
 - 自有訂單列表的篩選：`billedStatus: ['1']`＝未出帳；React 資料有 `billed`、`createAt`、`deliverDate`。月曆是 rmdp，不能打字，只能點。
 - `morning.js` 的 `__MK_MC_TEST` 介面（`readFreight`、`buildFreight`、`pickupOf`、`netFee`）給 bill.js 用，改名或拿掉會壞。
 
+## 月結文件（bill-docs.js，2026-12-24）
+- 說明在 README「四之七」。只讀不改；張數和金額要跟馬可帳單一致才印，這個檢查不要拿掉。
+- 自有訂單列表的篩選：客戶要用 `buyers: [{id, name, email, number}]`（`buyerIds` 會被忽略，等於沒篩）；`orderDate.to` **不含**那一天，`deliverDate.to` 含那一天。
+- 帳單內頁的 React 訂單資料 `goods` 只有第一項，明細要從自有訂單列表拿。
+- 從 `print.js` 原始碼抓 `NO_PRICE`、`COMPANY.phone`，從 `price.js` 的 `__MK_PRICE_TEST` 拿 `zip`，改名會壞。
+
 ## 自動匯入理貨結果（tally-import.js，2026-11-26）
 - 說明在 README「四之三」。資料來源＝理貨作業 App（另一個 Apps Script 專案，網址每台電腦自己貼，不進 repo）。
 - 匯入會改正式訂單數量（後台是覆蓋）：測試一律用試跑 `window.__TALLY_IMPORT_DRYRUN = true`；真的匯入要有人在場、指定批次。測試批次永遠不匯入，不要拿掉這個保護。
