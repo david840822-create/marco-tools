@@ -9,7 +9,7 @@
  *   ?action=picking&days=3 → {ok, files:[檔名], rows:[[訂單商品ID, 客戶, 品名, 原數量, 單位, 秤重公斤, 轉化公斤數, 是否轉化, 回填數量]],
  *                           box:[[訂單商品ID, 客戶, 品名, 數量, 單位, 秤重公斤, 需要採購]]（在「裝箱」分頁但沒進匯入頁的品項）}
  *       （最近幾天理貨表格「匯入馬可系統」分頁，給會計早上核對用）
- *   ?action=billing → {ok, customers:[{name, payDay, cycle, marcoName, bill, receipt, detail, paper, file, invoice, a5, first}]}
+ *   ?action=billing → {ok, customers:[{name, payDay, cycle, marcoName, bill, receipt, detail, paper, file, invoice, a5, first, farm}]}
  *       （會計月結帳單 bill.js 用；帳務系統「客戶資料」，試算表 ID 在指令碼屬性 BILL_SHEET_ID）
  *   ?action=list → {ok, today:'yyyy-MM-dd'（作業日：凌晨 0～6 點算前一天）, files:[{id, name, date:'yyyy-MM-dd'}]}（最新在前，最多 15 個）
  *   ?id=檔案ID   → {ok, name, date, header:[A..L 標題], rows:[[A..L], ...]}（只接受報價資料夾裡的價格檔）
@@ -69,6 +69,7 @@ function billingCustomers_() {
   var miss = [];
   Object.keys(C).forEach(function (k) { var i = col(C[k]); if (i < 0) miss.push(C[k]); C[k] = i; });
   Object.keys(F).forEach(function (k) { var i = col(F[k]); if (i < 0) miss.push(F[k]); F[k] = i; });
+  var farm = col('農民收據'); if (farm >= 0) F.farm = farm; // 可有可無的欄位
   if (miss.length) return { ok: false, error: '「客戶資料」少了欄位：' + miss.join('、') };
   var out = v.slice(1).filter(function (r) { return String(r[C.name]).trim(); }).map(function (r) {
     var o = { name: String(r[C.name]).trim(), payDay: Number(r[C.payDay]) || 0, cycle: sh_text_(r[C.cycle]), marcoName: String(r[C.marcoName]).trim() };
