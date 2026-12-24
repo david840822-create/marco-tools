@@ -55,34 +55,41 @@ var PRICE_FILE_RE = /^商品分組價\(行政每日更新價格\) (\d{3,4})(?: (
 var MONTH_FOLDER_RE = /^(\d{4})年(\d{1,2})月報價資料$/;
 
 /* 會計月結帳單（bill.js）：讀帳務系統「客戶資料」分頁，只讀不寫。
- * 試算表 ID 放在指令碼屬性 BILL_SHEET_ID，不寫進程式。用標題找欄位，搬欄位也不會讀錯；
- * 不回傳收款帳號和帳號後五碼。 */
+ * 指令碼屬性 BILL_SHEET_ID＝打開「客戶資料」分頁時的整段網址（要有 gid=），不寫進程式。用標題找欄位，搬欄位也不會讀錯；
+ * 不回傳收款帳號和帳號後五碼。跟 okLogRows_ 一樣用匯出 CSV 讀，不用 SpreadsheetApp：
+ * 那會多要一個 Google 權限，沒按允許之前整個專案（價格、備份、提醒信）都可能停。 */
 function billingCustomers_() {
-  var id = PropertiesService.getScriptProperties().getProperty('BILL_SHEET_ID');
-  if (!id) return { ok: false, error: '還沒設定帳務系統試算表（指令碼屬性 BILL_SHEET_ID）' };
-  var sh = SpreadsheetApp.openById(id).getSheetByName('客戶資料');
-  if (!sh) return { ok: false, error: '帳務系統找不到「客戶資料」分頁' };
-  var v = sh.getDataRange().getValues(), head = v[0].map(function (x) { return String(x).trim(); });
-  function col(t) { return head.findIndex(function (h) { return h.indexOf(t) === 0; }); }
+  var u = PropertiesService.getScriptProperties().getProperty('BILL_SHEET_ID') || '', id = /\/d\/([\w-]+)/.exec(u), gid = /gid=(\d+)/.exec(u);
+  if (!id || !gid) return { ok: false, error: '還沒設定帳務系統試算表（指令碼屬性 BILL_SHEET_ID 要放「客戶資料」分頁的整段網址）' };
+  var res = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + id[1] + '/export?format=csv&gid=' + gid[1],
+    { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return { ok: false, error: '讀不到帳務系統的「客戶資料」（' + res.getResponseCode() + '）' };
+  return billingRows_(Utilities.parseCsv(res.getContentText()));
+}
+function billingRows_(v) {
+  var head = (v[0] || []).map(function (x) { return String(x).trim(); });
+  function col(t) { for (var i = 0; i < head.length; i++) if (head[i].indexOf(t) === 0) return i; return -1; }
   var C = { name: '客戶名稱', payDay: '結帳日', cycle: '結帳週期', marcoName: '馬可客戶名稱' };
   var F = { bill: '帳單', receipt: '收據', detail: '明細', paper: '紙本', file: '電子檔', invoice: '發票', a5: 'A5正本', first: '優先' };
-  var miss = [];
+  var miss = [], bad = [];
   Object.keys(C).forEach(function (k) { var i = col(C[k]); if (i < 0) miss.push(C[k]); C[k] = i; });
   Object.keys(F).forEach(function (k) { var i = col(F[k]); if (i < 0) miss.push(F[k]); F[k] = i; });
   var farm = col('農民收據'); if (farm >= 0) F.farm = farm; // 可有可無的欄位
   if (miss.length) return { ok: false, error: '「客戶資料」少了欄位：' + miss.join('、') };
   var out = v.slice(1).filter(function (r) { return String(r[C.name]).trim(); }).map(function (r) {
-    var o = { name: String(r[C.name]).trim(), payDay: Number(r[C.payDay]) || 0, cycle: sh_text_(r[C.cycle]), marcoName: String(r[C.marcoName]).trim() };
-    Object.keys(F).forEach(function (k) { o[k] = r[F[k]] === true; });
+    var name = String(r[C.name]).trim(), pay = String(r[C.payDay]).trim(), cyc = String(r[C.cycle]).trim();
+    if (pay && !(Number(pay) >= 0)) bad.push(name + ' 的結帳日「' + pay + '」');
+    if (cyc && !/^\d{1,2}\s*-\s*\d{1,2}$/.test(cyc)) bad.push(name + ' 的結帳週期「' + cyc + '」'); // 被試算表變成日期也會在這裡擋下
+    var o = { name: name, payDay: Number(pay) || 0, cycle: cyc, marcoName: String(r[C.marcoName]).trim() };
+    Object.keys(F).forEach(function (k) { o[k] = String(r[F[k]]).toUpperCase() === 'TRUE'; });
     return o;
   });
+  if (bad.length) return { ok: false, error: '「客戶資料」有看不懂的內容，請先改好：' + bad.slice(0, 5).join('、') };
+  if (out.length < 50) return { ok: false, error: '「客戶資料」只讀到 ' + out.length + ' 家，可能沒讀完整' };
   return { ok: true, customers: out };
 }
-/* 「26-25」如果被試算表當成日期就回不來了，直接報錯，不要用錯的週期算帳 */
-function sh_text_(x) {
-  if (Object.prototype.toString.call(x) === '[object Date]') throw new Error('「結帳週期」有一格被試算表變成日期，請把那一格格式改成純文字再重打');
-  return String(x == null ? '' : x).trim();
-}
+/* 貼上後先在編輯器選這個執行一次：紀錄出現 true 和家數才部署 */
+function testBilling() { var r = billingCustomers_(); console.log(r.ok, r.error || r.customers.length); }
 
 /* 作業日：凌晨 0～6 點算前一天 */
 function workDay_() {

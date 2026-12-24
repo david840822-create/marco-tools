@@ -33,7 +33,7 @@
 
   var box = document.createElement('div');
   box.id = 'mk-menu';
-  box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:300px;background:#fff;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;overflow:hidden;';
+  box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:300px;background:#fff;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;max-height:calc(100vh - 32px);overflow-y:auto;';
   box.innerHTML = '<div style="display:flex;align-items:center;background:#2e7d4f;color:#fff;padding:8px 12px;"><b style="flex:1;font-size:16px;">馬可小幫手</b>' +
     '<button id="mk-menu-x" style="background:none;border:0;color:#fff;font-size:18px;cursor:pointer;" title="關閉">✕</button></div>' +
     ITEMS.map(function (it, i) {
