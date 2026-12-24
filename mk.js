@@ -4,6 +4,7 @@
  *   accept.js 檢查待接單（備註檢查＋常態OK清單＋接單）
  *   price.js  更新批次價格（今天的價格檔 → 匯出檔填價 → 匯入 → 核對）
  *   morning.js 會計早上核對（今天到貨：重量／實價品／運費檢查）
+ *   bill.js   會計月結帳單（用到貨日抓未出帳的訂單 → 檢查 → 生成帳單）
  */
 (function () {
   if (!/super-marco\.com$/.test(location.hostname)) {
@@ -24,6 +25,7 @@
     { icon: '🖨️', name: '產生出貨單', desc: '先自動分配車次，再依車號排序列印出貨明細', file: 'print.js' },
     { icon: '🔄', name: '自動匯入理貨結果', desc: '辦公室電腦開著：理貨裝箱按「全部確認回傳」後，自動匯入馬可（這個分頁要一直開著）', file: 'tally-import.js' },
     { icon: '☀️', name: '會計早上核對', desc: '今天到貨的訂單：重量、實價品、運費一次檢查；沒問題的可勾選改成已送達', file: 'morning.js' },
+    { icon: '🧾', name: '會計月結帳單', desc: '用到貨日抓未出帳的訂單，檢查運費後一次生成帳單（生成後會寄給客戶）', file: 'bill.js' },
     { icon: '📝', name: '常態 OK 清單', desc: '打開 Google 試算表（主管在這裡審核）', url: SHEET_URL }
   ];
 

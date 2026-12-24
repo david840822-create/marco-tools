@@ -9,6 +9,8 @@
  *   ?action=picking&days=3 → {ok, files:[檔名], rows:[[訂單商品ID, 客戶, 品名, 原數量, 單位, 秤重公斤, 轉化公斤數, 是否轉化, 回填數量]],
  *                           box:[[訂單商品ID, 客戶, 品名, 數量, 單位, 秤重公斤, 需要採購]]（在「裝箱」分頁但沒進匯入頁的品項）}
  *       （最近幾天理貨表格「匯入馬可系統」分頁，給會計早上核對用）
+ *   ?action=billing → {ok, customers:[{name, payDay, cycle, marcoName, bill, receipt, detail, paper, file, invoice, a5, first}]}
+ *       （會計月結帳單 bill.js 用；帳務系統「客戶資料」，試算表 ID 在指令碼屬性 BILL_SHEET_ID）
  *   ?action=list → {ok, today:'yyyy-MM-dd'（作業日：凌晨 0～6 點算前一天）, files:[{id, name, date:'yyyy-MM-dd'}]}（最新在前，最多 15 個）
  *   ?id=檔案ID   → {ok, name, date, header:[A..L 標題], rows:[[A..L], ...]}（只接受報價資料夾裡的價格檔）
  *   失敗 → {ok:false, error, badKey?}
@@ -43,6 +45,7 @@ function priceFeed_(p) {
   if (String(p.key || '') !== key) return { ok: false, badKey: true, error: '密碼不對' };
   if (p.action === 'log') return logUpdate_(p);
   if (p.action === 'picking') return pickingRows_(Number(p.days) || 3);
+  if (p.action === 'billing') return billingCustomers_();
   if (p.action === 'list') return listPriceFiles_();
   if (p.id) return loadPriceFile_(p.id);
   return loadTodayPrices_();
@@ -50,6 +53,35 @@ function priceFeed_(p) {
 
 var PRICE_FILE_RE = /^商品分組價\(行政每日更新價格\) (\d{3,4})(?: (\d{6}))?\.xlsx$/;
 var MONTH_FOLDER_RE = /^(\d{4})年(\d{1,2})月報價資料$/;
+
+/* 會計月結帳單（bill.js）：讀帳務系統「客戶資料」分頁，只讀不寫。
+ * 試算表 ID 放在指令碼屬性 BILL_SHEET_ID，不寫進程式。用標題找欄位，搬欄位也不會讀錯；
+ * 不回傳收款帳號和帳號後五碼。 */
+function billingCustomers_() {
+  var id = PropertiesService.getScriptProperties().getProperty('BILL_SHEET_ID');
+  if (!id) return { ok: false, error: '還沒設定帳務系統試算表（指令碼屬性 BILL_SHEET_ID）' };
+  var sh = SpreadsheetApp.openById(id).getSheetByName('客戶資料');
+  if (!sh) return { ok: false, error: '帳務系統找不到「客戶資料」分頁' };
+  var v = sh.getDataRange().getValues(), head = v[0].map(function (x) { return String(x).trim(); });
+  function col(t) { return head.findIndex(function (h) { return h.indexOf(t) === 0; }); }
+  var C = { name: '客戶名稱', payDay: '結帳日', cycle: '結帳週期', marcoName: '馬可客戶名稱' };
+  var F = { bill: '帳單', receipt: '收據', detail: '明細', paper: '紙本', file: '電子檔', invoice: '發票', a5: 'A5正本', first: '優先' };
+  var miss = [];
+  Object.keys(C).forEach(function (k) { var i = col(C[k]); if (i < 0) miss.push(C[k]); C[k] = i; });
+  Object.keys(F).forEach(function (k) { var i = col(F[k]); if (i < 0) miss.push(F[k]); F[k] = i; });
+  if (miss.length) return { ok: false, error: '「客戶資料」少了欄位：' + miss.join('、') };
+  var out = v.slice(1).filter(function (r) { return String(r[C.name]).trim(); }).map(function (r) {
+    var o = { name: String(r[C.name]).trim(), payDay: Number(r[C.payDay]) || 0, cycle: sh_text_(r[C.cycle]), marcoName: String(r[C.marcoName]).trim() };
+    Object.keys(F).forEach(function (k) { o[k] = r[F[k]] === true; });
+    return o;
+  });
+  return { ok: true, customers: out };
+}
+/* 「26-25」如果被試算表當成日期就回不來了，直接報錯，不要用錯的週期算帳 */
+function sh_text_(x) {
+  if (Object.prototype.toString.call(x) === '[object Date]') throw new Error('「結帳週期」有一格被試算表變成日期，請把那一格格式改成純文字再重打');
+  return String(x == null ? '' : x).trim();
+}
 
 /* 作業日：凌晨 0～6 點算前一天 */
 function workDay_() {

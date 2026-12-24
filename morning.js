@@ -1148,6 +1148,6 @@
   /* 測試用：window.__MK_MC_DATE 可指定到貨日 */
   if (window.__MK_MC_DATE) { DATE = window.__MK_MC_DATE; }
   /* 測試用：只拿規則函式出來測，不跑流程 */
-  if (window.__MK_MC_TEST) { box.remove(); window.__MK_MC_TEST({ asksDelivery: asksDelivery, pickupOf: pickupOf, buildFreight: buildFreight, netFee: netFee, checkItem: checkItem, batchState: batchState }); return; }
+  if (window.__MK_MC_TEST) { box.remove(); window.__MK_MC_TEST({ asksDelivery: asksDelivery, pickupOf: pickupOf, buildFreight: buildFreight, netFee: netFee, checkItem: checkItem, batchState: batchState, readFreight: readFreight }); return; }
   run();
 })();

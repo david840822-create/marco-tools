@@ -67,6 +67,12 @@
 - 自有訂單列表的 React 資料（`listRaw`：從表格列往上找 `memoizedProps.tableData.list`）有畫面上看不到的 buyerId、comment（下單備註）、freightAmount／derateAmount（單位是分，沒有運費是 null）、goods[].originalQuantity／remark。12/09～12/16 共 721 張單驗過：應付＝貨款＋運費−商家優惠。後台改版讀不到時退回用金額倒推，藍色區會紅字提醒。
 - 到貨日可以選今天和過去 7 天（`BACK_DAYS`，2026-12-21 擁有者同意）；不能開放明天以後。看前幾天時批次列表會自動翻頁（一頁只有 10 批），看今天的照舊只讀第一頁。
 
+## 會計月結帳單（bill.js，2026-12-24）
+- 說明在 README「四之六」。**生成帳單會寄信給客戶、收不回來**：測試一律 `__MK_BILL_DRYRUN`；真的生成只能用使用者指定的測試客戶，測完作廢。
+- 使用者 2026-12-24 定的：會計看過總表按一次確認才生成（跑順再改全自動）；以前月份漏結的只列出來，不自動併入；給客戶的明細不要放內部備註，只留下單備註。
+- 自有訂單列表的篩選：`billedStatus: ['1']`＝未出帳；React 資料有 `billed`、`createAt`、`deliverDate`。月曆是 rmdp，不能打字，只能點。
+- `morning.js` 的 `__MK_MC_TEST` 介面（`readFreight`、`buildFreight`、`pickupOf`、`netFee`）給 bill.js 用，改名或拿掉會壞。
+
 ## 自動匯入理貨結果（tally-import.js，2026-11-26）
 - 說明在 README「四之三」。資料來源＝理貨作業 App（另一個 Apps Script 專案，網址每台電腦自己貼，不進 repo）。
 - 匯入會改正式訂單數量（後台是覆蓋）：測試一律用試跑 `window.__TALLY_IMPORT_DRYRUN = true`；真的匯入要有人在場、指定批次。測試批次永遠不匯入，不要拿掉這個保護。
