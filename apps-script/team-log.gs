@@ -7,7 +7,7 @@
  * 第一次使用：函式選單選 TL_setup → 執行 → 授權。
  *   會建好：疏失記錄表格、客服交接記錄表格（原本的空白分頁）、每週盤點、
  *          人員名單、客戶名單、下拉選單設定，並設定「編輯時自動處理」和
- *          每天 08:00、16:00 寄提醒信（有事要處理才寄；週一～六哪天沒有任何疏失紀錄也一定寄）。
+ *          每天 08:00、17:00 寄提醒信（有事要處理才寄；週一～六哪天沒有任何疏失紀錄也一定寄）。
  *   再跑一次 TL_setup 是安全的：只會重設格式／下拉／公式，不會動已經填的資料。
  *
  * 這個檔案在 GitHub 是公開的：不要寫入信箱、客戶資料。
@@ -124,7 +124,7 @@ function TL_setup() {
   SpreadsheetApp.flush();
   // 客戶名單第一次同步（抓近 45 天的理貨表格）。時間不夠會停在一半，之後每小時自動接著抓。
   var r = TL_syncCustomers_(ss, t0 + 4.5 * 60 * 1000);
-  Logger.log('完成：三張表、下拉選單、自動處理、每天 08:00／16:00 提醒信都設定好了。\n' +
+  Logger.log('完成：三張表、下拉選單、自動處理、每天 08:00／17:00 提醒信都設定好了。\n' +
     '客戶名單：看了 ' + r.files + ' 個理貨表格，新增 ' + r.added + ' 家客戶' + (r.more ? '（還沒看完，之後每小時會自動接著做）' : '') + '。');
 }
 
@@ -378,7 +378,7 @@ function TL_routeRows_(ss, sh, r0, r1, force) {
 
 function TL_routeAfterEdit_(ss, sh, r0, r1) {
   var lock = LockService.getScriptLock(), out;
-  if (!lock.tryLock(10000)) return []; // 忙碌就算了，08:00、16:00 寄信前會再補
+  if (!lock.tryLock(10000)) return []; // 忙碌就算了，08:00、17:00 寄信前會再補
   try { out = TL_routeRows_(ss, sh, r0, r1, false); } finally { lock.releaseLock(); }
   TL_sendPassOn_(ss, out.mails);
   return out.msgs;
@@ -460,7 +460,7 @@ function TL_sortAfterEdit_(sh, r0, r1) {
   var rows = sh.getRange(r0, 1, r1 - r0 + 1, TL_ERR_COLS.length).getValues();
   if (!rows.some(TL_errFilled_)) return '';
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return ''; // 忙碌就算了，08:00、16:00 會再排
+  if (!lock.tryLock(10000)) return ''; // 忙碌就算了，08:00、17:00 會再排
   try {
     var map = TL_sortErr_(sh, true);
     if (!map) return '';
@@ -492,9 +492,9 @@ function TL_sortAfterApi_(ss, results) {
   } catch (x) { console.error('排序沒成功：' + x); }
 }
 
-/* ================= 每天 08:00、16:00 提醒信（觸發器） =================
+/* ================= 每天 08:00、17:00 提醒信（觸發器） =================
  * 2026-12-07 擁有者要求：拿掉 00:00；沒有要處理的事就不寄；信裡只列有事的項目（0 件的、「今天登記了哪些」都不列）。
- * 2026-12-14 擁有者要求：疏失每天都會有，週一～六哪天一筆都沒有 → 一定寄、最上面警示（16:00 查今天、08:00 查昨天；週日休息不算）。 */
+ * 2026-12-14 擁有者要求：疏失每天都會有，週一～六哪天一筆都沒有 → 一定寄、最上面警示（17:00 查今天、08:00 查昨天；週日休息不算）。 */
 
 function TL_remind() {
   try { TL_routeNow(); } catch (x) { console.error(x); }   // 還沒指派的先指派
@@ -1046,7 +1046,7 @@ function TL_setupPeople_(ss) {
   var heads = ['姓名', '部門', '信箱', '收提醒信', '備註'];
   sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold').setBackground(TL.C_BANNER);
   sh.getRange('A1').setNote('疏失表、客服交接表的「負責人／接手人／責任人」下拉選單就是這一欄。\n新同事加在最下面；離職的整列刪掉。');
-  sh.getRange('C1').setNote('每天 08:00、16:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
+  sh.getRange('C1').setNote('每天 08:00、17:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
 
   var rows = [], names = {};
   var line = ss.getSheetByName(TL.LINE_PEOPLE);
@@ -1613,10 +1613,10 @@ function TL_setupTriggers_(ss) {
   TL_makeRemindTriggers_();
 }
 
-// 提醒信排程：每天 08:00、16:30（2026-12-07 擁有者要求，拿掉 00:00；2026-12-22 擁有者要求下午那封從 16:00 改 16:30）
+// 提醒信排程：每天 08:00、17:00（2026-12-24 擁有者要求下午那封從 16:30 改 17:00，因為會計常忙到 4、5 點才登記；12-07 拿掉 00:00）
 function TL_makeRemindTriggers_() {
   ScriptApp.newTrigger('TL_remind').timeBased().atHour(8).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
-  ScriptApp.newTrigger('TL_remind').timeBased().atHour(16).nearMinute(30).everyDays(1).inTimezone(TL.TZ).create();
+  ScriptApp.newTrigger('TL_remind').timeBased().atHour(17).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
 }
 
 // 在編輯器手動執行：只重建提醒信排程＋更新人員名單 C1 的說明（不動其他設定、不寄信）
@@ -1626,9 +1626,9 @@ function TL_resetReminderTriggers() {
   });
   TL_makeRemindTriggers_();
   var sh = SpreadsheetApp.openById(TL.SS_ID).getSheetByName(TL.PEOPLE);
-  if (sh) sh.getRange('C1').setNote('每天 08:00、16:30 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
+  if (sh) sh.getRange('C1').setNote('每天 08:00、17:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
   var n = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'TL_remind'; }).length;
-  Logger.log('提醒信排程已重建：08:00、16:30（共 ' + n + ' 個）');
+  Logger.log('提醒信排程已重建：08:00、17:00（共 ' + n + ' 個）');
 }
 
 /* ================= 記錄小幫手（ChatGPT 自訂 GPT）收件口 =================
