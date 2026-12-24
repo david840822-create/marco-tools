@@ -222,6 +222,13 @@
     return T;
   }
 
+  /* 預算制客戶的名單只放在 print.js 一個地方（NO_PRICE）。馬可的訂單金額不是跟他們收的金額 */
+  async function budgetNames() {
+    var s = window.__MK_PRINT_SRC || await (await fetch(BASE + 'print.js?t=' + Date.now())).text(), m = /var NO_PRICE = \[([^\]]*)\]/.exec(s);
+    if (!m) throw new Error('讀不到預算制客戶名單（print.js 版本不對）');
+    return m[1].split(',').map(function (x) { return norm(x.replace(/^\s*'|'\s*$/g, '')); }).filter(Boolean);
+  }
+
   /* ---------- 檢查 ---------- */
   async function run() {
     if (BUSY) return;
@@ -232,7 +239,7 @@
       var cust = await readCustomers(), by = {};
       cust.forEach(function (c) { by[norm(c.name)] = c; });
       cust.forEach(function (c) { if (c.marcoName) by[norm(c.marcoName)] = c; }); // 有填對照的優先
-      var T = await freightTools();
+      var T = await freightTools(), budget = await budgetNames();
       status('讀運費群組…');
       var fr = await T.readFreight();
       var y = +month.slice(0, 4), m = +month.slice(5, 7);
@@ -255,6 +262,9 @@
         if (!g.c) g.warn.push('帳務系統「客戶資料」找不到這個名稱，請在「馬可客戶名稱」欄填對照');
         else if (!g.due) g.warn.push('客戶資料沒有「結帳日」天數，算不出付款期限');
         else if (g.c.bill === false) g.warn.push('客戶資料沒有勾「帳單」');
+        var nm = norm(g.name);
+        if (!/私人/.test(nm) && budget.some(function (x) { return nm.indexOf(x) >= 0; })) g.warn.push('預算制客戶：馬可的金額不是要收的金額，不要從這裡出帳');
+        else if (g.old.length >= 5) g.warn.push('前兩個月有 ' + g.old.length + ' 張都沒從馬可出帳，可能不是用馬可出帳的客戶，先確認');
         if (g.now.length && g.per.to >= ymd(new Date())) g.warn.push('帳款期間到 ' + g.per.to.slice(5) + ' 才結束，現在出帳會漏掉後面的單');
         g.now.sort(function (a, b) { return a.date < b.date ? -1 : 1; });
         var un = g.now.filter(function (o) { return o.status !== 'Sent'; }), z = g.now.filter(function (o) { return !(o.amount > 0); });
