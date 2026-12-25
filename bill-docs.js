@@ -223,7 +223,7 @@
       '<div class="sum"><div><small>應付金額</small><b>NT$ ' + money(yuan(b.amount)) + '</b></div><div><small>付款期限</small><b>' + ymd(b.settleDate).replace(/-/g, '/') + '</b></div><div><small>送貨期間</small><span>' + periodText(b) + '</span></div><div><small>送貨</small><span>' + b._o.length + ' 次</span></div></div>' +
       '<table><thead><tr><th>送貨日期</th><th>訂單編號</th><th class="r">貨款</th><th class="r">運費</th><th class="r">優惠</th><th class="r">金額</th></tr></thead><tbody>' +
       b._o.map(function (o) { var f = Number(o.freightAmount) || 0, d = Number(o.derateAmount) || 0; return '<tr><td>' + ymd(o.deliverDate).replace(/-/g, '/') + '</td><td>' + esc(o.orderNumAlias) + '</td><td class="r">' + money(yuan(o.amount - f + d)) + '</td><td class="r">' + (f ? money(yuan(f)) : '') + '</td><td class="r">' + (d ? '-' + money(yuan(d)) : '') + '</td><td class="r">' + money(yuan(o.amount)) + '</td></tr>'; }).join('') +
-      '<tr class="tt"><td colspan="2">合計' + (Number(b.roundAmount) ? '（抹零 ' + money(yuan(b.roundAmount)) + '）' : '') + '</td><td class="r">' + money(yuan(g)) + '</td><td class="r">' + money(yuan(fr)) + '</td><td class="r">' + (de ? '-' + money(yuan(de)) : '') + '</td><td class="r">' + money(yuan(b.amount)) + '</td></tr></tbody></table>' +
+      '<tr class="tt"><td colspan="2">合計' + (Number(b.roundAmount) ? '（抹零／折讓 ' + money(yuan(b.roundAmount)) + '）' : '') + '</td><td class="r">' + money(yuan(g)) + '</td><td class="r">' + money(yuan(fr)) + '</td><td class="r">' + (de ? '-' + money(yuan(de)) : '') + '</td><td class="r">' + money(yuan(b.amount)) + '</td></tr></tbody></table>' +
       '<div class="ft">' + esc([s.name, s.no && '統編 ' + s.no, s.addr, s.tel].filter(Boolean).join('　')) + '</div></section>';
   }
   function hOrder(b, o) {
@@ -294,6 +294,7 @@
           .concat(np ? [] : [yuan(g.price), yuan(g.total)].concat(i ? ['', '', '', ''] : [yuan(o.amount - f + d), yuan(f), yuan(d), yuan(o.amount)])));
       });
     });
+    if (!np && Number(b.roundAmount)) { var z = H.map(function () { return ''; }); z[0] = '抹零／折讓'; z[15] = -yuan(b.roundAmount); R.push(z); } // 帳單上另外折掉的，寫出來客人加起來才會對
     if (!np) { var t = H.map(function () { return ''; }); t[0] = '帳單合計'; t[15] = yuan(b.amount); R.push(t); }
     return R;
   }
@@ -337,20 +338,20 @@
     var s = sup(b), d = function (x) { return ymd(x).replace(/-/g, '/'); }, t = [0, 0, 0];
     var R = [[s.name + '　帳單'], ['客戶', nameOf(b)], ['帳單編號', String(b.billNo)], ['應付金額', yuan(b.amount)], ['付款期限', d(b.settleDate)], ['送貨期間', periodText(b)], [], ['送貨日期', '訂單編號', '貨款', '運費', '優惠', '金額']];
     b._o.forEach(function (o) { var f = Number(o.freightAmount) || 0, e = Number(o.derateAmount) || 0; t[0] += o.amount - f + e; t[1] += f; t[2] += e; R.push([d(o.deliverDate), String(o.orderNumAlias), yuan(o.amount - f + e), yuan(f) || '', e ? -yuan(e) : '', yuan(o.amount)]); });
-    if (Number(b.roundAmount)) R.push(['抹零', '', '', '', '', -yuan(b.roundAmount)]);
+    if (Number(b.roundAmount)) R.push(['抹零／折讓', '', '', '', '', -yuan(b.roundAmount)]);
     R.push(['合計', '', yuan(t[0]), yuan(t[1]) || '', t[2] ? -yuan(t[2]) : '', yuan(b.amount)]);
     var bold = [1, 4, 8, R.length]; R.push([], [[s.name, s.no && '統編 ' + s.no, s.addr, s.tel].filter(Boolean).join('　')]);
     return { name: '帳單', rows: R, w: [13, 24, 11, 9, 9, 12], bold: bold };
   }
 
   /* ---------- 發票要分應稅、免稅的客戶 ----------
-   * 哪一家要分：看帳務系統「客戶資料」的備註，有「應稅」「分稅」或「另外做…發票」就是。同一家拆成好幾列（例：○○、○○-稅、○○基金會），寫在哪一列都算。
+   * 哪一家要分：帳務系統「客戶資料」自己那一列的備註有「應稅」或「分稅」，或是另外有一列叫「客戶名稱-稅」（稅額另外記一列的）。
    * 照會計原本那份 Excel 的算法：應稅合計（未稅）× 5% 四捨五入＝稅額；總額＝貨款＋稅額。應稅品項清單在 tax-items.txt（品名|單位）。
    * 品名一樣、只是單位不同的也算應稅。清單沒有、又不是生鮮（馬可分類：蔬菜、菇、辛香料、水果、蛋）的，程式不猜，列出來給會計打勾，打勾後金額自己重算。 */
-  var FRESH = [2021, 2025, 2027, 2045], TAXED = null;
+  var NOCUST = false, FRESH = [2021, 2025, 2027, 2045], TAXED = null;
   function taxKey(s) { return norm(s).replace(/^%/, ''); }
   function splitTax(b) { return !!b._tax; }
-  function needTax(b, cust) { var n = norm(nameOf(b)); return n.length > 1 && cust.some(function (x) { return norm(x.name).indexOf(n) === 0 && /應稅|分稅|另外做.*發票/.test(x.memo || ''); }); }
+  function needTax(b, x, cust) { var m = x && x.memo || '', n = norm(nameOf(b)) + '-稅'; return /應稅|分稅/.test(m) && !/(不用|不要|不必|不需|免)分/.test(m) || cust.some(function (c) { return norm(c.name) === n; }); }
   async function loadTaxed() {
     if (TAXED) return;
     var r = window.__MK_TAX_SRC || await (async function () { var q = await fetch(BASE + 'tax-items.txt?t=' + Date.now()); if (!q.ok) throw new Error('讀不到應稅品項清單，先不做分稅的表'); return q.text(); })(), m = {};
@@ -365,7 +366,7 @@
       var mark = kind === 'tax' ? '✓' : '';
       if (kind === 'ask') {
         if (!at[name]) { at[name] = Q0 + ask.length; ask.push([name, u, 0, '']); }
-        ask[at[name] - Q0][2] += t; mark = { f: "IF('" + S + "'!$D$" + at[name] + '<>"","✓","")', v: '' };
+        ask[at[name] - Q0][2] += t; mark = { f: "IF('" + S + "'!$E$" + at[name] + '="算應稅","✓","")', v: '' };
       }
       sum += t; if (kind === 'tax') tax += t;
       rows.push([ymd(o.deliverDate), String(o.orderNumAlias), name, q, u, yuan(p), yuan(t), mark]);
@@ -374,9 +375,10 @@
       (o.goods || []).forEach(function (g) { var n = String(g.goodsName || g.name || '').trim(); add(o, n, Number(g.quantity), g.unitName || '', g.price, Number(g.total) || 0, TAXED[taxKey(n)] ? 'tax' : fresh(g) || !Number(g.total) ? '' : 'ask'); });
       var f = Number(o.freightAmount) || 0, d = Number(o.derateAmount) || 0; if (f) add(o, '運費', 1, '', f, f, 'ask'); if (d) add(o, '優惠', 1, '', -d, -d, 'ask');
     });
-    var rd = -(Number(b.roundAmount) || 0); if (rd) add(b._o[b._o.length - 1], '抹零', 1, '', rd, rd, 'ask');
-    if (Math.abs(sum - b.amount) >= 60) throw new Error(nameOf(b) + '：品項加起來跟帳單金額差 ' + money(yuan(sum - b.amount)) + ' 元，沒有做分稅的表');
-    ask.forEach(function (a) { a[2] = yuan(a[2]); });
+    var rd = -(Number(b.roundAmount) || 0); if (rd) add(b._o[b._o.length - 1], '抹零／折讓', 1, '', rd, rd, 'ask');
+    var gap = b.amount - sum; if (Math.abs(gap) >= 100) throw new Error('品項加起來跟帳單金額差 ' + money(yuan(-gap)) + ' 元，沒有做分稅的表');
+    if (Math.abs(gap) >= 1) add(b._o[b._o.length - 1], '尾差', 1, '', gap, gap, ''); // 後台四捨五入的零頭，補上才會跟帳單一樣
+    ask.forEach(function (a, k) { var d = 'TRIM(D' + (Q0 + k) + ')'; a[2] = yuan(a[2]); a.push({ f: 'IF(' + d + '="","",IF(OR(UPPER(' + d + ')="V",' + d + '="Ｖ",' + d + '="✓"),"算應稅","只認 V，請重打"))', v: '' }); });
     var last = rows.length + 1, all = Math.round(yuan(sum)), tx = Math.round(yuan(tax)), t5 = Math.round(tx * 5 / 100);
     var top = [[nameOf(b) + '　應稅／免稅'], ['送貨期間', periodText(b)], ['帳單編號', String(b.billNo)], [],
       ['貨款合計（未稅）', { f: "ROUND(SUM('送貨明細'!G2:G" + last + '),0)', v: all }],
@@ -384,8 +386,8 @@
       ['免稅貨款', { f: 'B5-B6', v: all - tx }], ['稅額 5%', { f: 'ROUND(B6*5%,0)', v: t5 }], ['應收總額', { f: 'B5+B8', v: all + t5 }], [],
       ['要分給基金會的金額', '', '← 沒有就空著'], ['養護中心應收', { f: 'B9-B11', v: all + t5 }], [],
       [ask.length ? '下面 ' + ask.length + ' 樣不在應稅清單，請看一下：要課稅的在 D 欄打 V，上面的金額會自己重算。沒打的算免稅。' : '所有品項都對到了，沒有要另外看的。'],
-      ['（清單有的已經算應稅；青菜、菇、辛香料、水果、蛋算免稅。）'], ask.length ? ['品名', '單位', '金額', '要課稅打 V'] : []];
-    return [{ name: S, rows: top.concat(ask), w: [30, 22, 14, 14], bold: [1, 9, 12, 16] },
+      ['（清單有的已經算應稅；青菜、菇、辛香料、水果、蛋算免稅。）'], ask.length ? ['品名', '單位', '金額', '要課稅打 V', '結果'] : []];
+    return [{ name: S, rows: top.concat(ask), w: [30, 22, 14, 14, 16], bold: [1, 9, 12, 16] },
       { name: '送貨明細', rows: [['送貨日期', '訂單編號', '品名', '數量', '單位', '單價', '小計', '應稅']].concat(rows), w: [12, 15, 30, 8, 14, 9, 10, 7], bold: [1], top: 1, filter: 1 }];
   }
 
@@ -419,14 +421,14 @@
     var month = $('mk-d-m').value; if (BUSY || !/^\d{4}-\d{2}$/.test(month)) return;
     lock(true); unready(); $('mk-d-body').innerHTML = ''; $('mk-d-bar').style.display = 'none'; CACHE = {};
     try {
-      var by = {}, warn = '', cust = [];
+      var by = {}, warn = '', cust = []; NOCUST = false;
       try { status('讀客戶要哪些文件…'); var c = cust = await readCustomers(); c.forEach(function (x) { by[norm(x.name)] = x; }); c.forEach(function (x) { if (x.marcoName) by[norm(x.marcoName)] = x; }); }
-      catch (e) { warn = '\n⚠ 讀不到帳務系統的客戶資料（' + e.message + '），先預設每家只印帳單和信封，其他請自己勾。'; }
+      catch (e) { NOCUST = true; warn = '\n⚠ 讀不到帳務系統的客戶資料（' + e.message + '），先預設每家只印帳單和信封，其他請自己勾；電子檔先不能做。'; }
       status('讀取帳單…');
       L = await readBills(month); MONTH = month; var dn = doneMap();
       L.forEach(function (b) {
         var x = b._c = by[norm(nameOf(b))] || null, elec = x && x.file && !x.paper; // 只要電子檔的不印紙本明細；帳單、收據、信封照各自的勾選
-        b._tax = needTax(b, cust);
+        b._tax = needTax(b, x, cust);
         b._d = { bill: !x || x.bill !== false, detail: !elec && !!(x && x.detail && !x.a5), receipt: !!(x && x.receipt && !x.farm), farm: !!(x && x.farm), a5: !!(x && x.a5), env: false, big: false, file: !!(x && x.file) || splitTax(b) };
         var odd = b._d.receipt && /收據/.test(x.memo || ''); // 備註有寫收據要特別開的（要寫品名、金額不同…），程式照帳單開會不對，不先勾
         if (b._d.detail || b._d.a5) b._d.big = true; else b._d.env = b._d.bill || b._d.receipt || b._d.farm; // 沒有紙本的不印信封，信封那一疊才會跟文件對得上
@@ -544,8 +546,18 @@
       var ok = l.filter(function (b) { return !b._err; }), bad = l.length - ok.length;
       if (!ok.length) throw new Error('勾選的 ' + l.length + ' 張帳單，訂單都跟帳單對不起來，沒有印');
       if (k === 'xls') {
-        var zip = await zipTool(), fs = [], used = {}, m = MONTH; if (ok.some(splitTax)) await loadTaxed();
-        for (var i = 0; i < ok.length; i++) { var nm = (nameOf(ok[i]) + '_' + m + (splitTax(ok[i]) ? '_應稅免稅' : hidePrice(nameOf(ok[i])) ? '_送貨明細' : '_帳單明細')).replace(/[\\\/:*?"<>|]/g, '_'); if (used[nm]) nm += '_' + ok[i].billNo; used[nm] = 1; fs.push({ name: nm + '.xlsx', blob: await book(zip, splitTax(ok[i]) ? taxSheets(ok[i]) : hidePrice(nameOf(ok[i])) ? [detailSheet(ok[i])] : [billSheet(ok[i]), detailSheet(ok[i])]) }); }
+        if (NOCUST) throw new Error('讀不到帳務系統的客戶資料，不知道哪幾家的發票要分應稅、免稅，先不做電子檔。請按「讀取帳單」再試一次');
+        var zip = await zipTool(), fs = [], used = {}, m = MONTH, done = [];
+        for (var i = 0; i < ok.length; i++) {
+          var b = ok[i], np = hidePrice(nameOf(b)), sh;
+          try { // 一家做不出來，不要害其他家也沒有
+            if (b._tax && np) throw new Error('備註要分稅，但這一家是不印價格的客戶，沒有做電子檔');
+            if (b._tax) { await loadTaxed(); sh = taxSheets(b); } else sh = np ? [detailSheet(b)] : [billSheet(b), detailSheet(b)];
+          } catch (e) { b._err = e.message; delete CACHE[b.id]; bad++; continue; }
+          var nm = (nameOf(b) + '_' + m + (b._tax ? '_應稅免稅' : np ? '_送貨明細' : '_帳單明細')).replace(/[\\\/:*?"<>|]/g, '_'); if (used[nm]) nm += '_' + b.billNo; used[nm] = 1;
+          fs.push({ name: nm + '.xlsx', blob: await book(zip, sh) }); done.push(b);
+        }
+        ok = done; if (!ok.length) throw new Error('沒有做出電子檔，原因請看表格的紅字');
         var out = fs[0].blob, fn = fs[0].name;
         if (fs.length > 1) { var ent = []; for (var j = 0; j < fs.length; j++) ent.push({ name: fs[j].name, data: new Uint8Array(await fs[j].blob.arrayBuffer()) }); out = new Blob([await zip(ent)], { type: 'application/zip' }); fn = m + '_電子檔_' + fs.length + '家.zip'; }
         if (window.__MK_BD_CAPTURE) window.__MK_BD_CAPTURE(k, fs); else { var a = document.createElement('a'); a.href = URL.createObjectURL(out); a.download = fn; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000); }
@@ -555,7 +567,7 @@
         if (window.__MK_BD_CAPTURE) window.__MK_BD_CAPTURE(k, h);
       }
       if (k === 'xls') mark(k, ok);
-      status((k === 'xls' ? '好了，' + ok.length + ' 家的檔案在「下載」，請看過再寄給客人。' : '整理好了，請按下面紅色按鈕打開列印頁。') + (bad ? '\n⚠ 有 ' + bad + ' 張帳單的訂單跟帳單對不起來，沒有做，請看表格的紅字。' : ''));
+      status((k === 'xls' ? '好了，' + ok.length + ' 家的檔案在「下載」，請看過再寄給客人。' : '整理好了，請按下面紅色按鈕打開列印頁。') + (bad ? '\n⚠ 有 ' + bad + ' 張帳單沒有做，原因請看表格的紅字。' : ''));
     } catch (e) { status('發生錯誤：' + e.message); console.error(e); }
     finally { document.title = TT; lock(false); renote(); refresh(); if (go) go(); }
   }
