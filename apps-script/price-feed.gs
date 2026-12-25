@@ -69,19 +69,20 @@ function billingCustomers_() {
 function billingRows_(v) {
   var head = (v[0] || []).map(function (x) { return String(x).trim(); });
   function col(t) { for (var i = 0; i < head.length; i++) if (head[i].indexOf(t) === 0) return i; return -1; }
-  var C = { name: '客戶名稱', payDay: '結帳日', cycle: '結帳週期', marcoName: '馬可客戶名稱' };
+  var C = { name: '客戶名稱', payDay: '結帳日', cycle: '結帳週期' };
   var F = { bill: '帳單', receipt: '收據', detail: '明細', paper: '紙本', file: '電子檔', invoice: '發票', a5: 'A5正本', first: '優先' };
   var miss = [], bad = [];
   Object.keys(C).forEach(function (k) { var i = col(C[k]); if (i < 0) miss.push(C[k]); C[k] = i; });
   Object.keys(F).forEach(function (k) { var i = col(F[k]); if (i < 0) miss.push(F[k]); F[k] = i; });
   var farm = col('農民收據'); if (farm >= 0) F.farm = farm; // 可有可無的欄位
   var trip = col('隔趟結'); if (trip >= 0) F.trip = trip; // 可有可無：不是月底結、下一趟收款時就開帳單的客戶
+  var mk = col('馬可客戶名稱'), memo = col('備註'); // 也是可有可無：兩邊名稱不同才要填的對照、會計自己看的備註（只顯示在會計的畫面，不會印給客戶）
   if (miss.length) return { ok: false, error: '「客戶資料」少了欄位：' + miss.join('、') };
   var out = v.slice(1).filter(function (r) { return String(r[C.name]).trim(); }).map(function (r) {
     var name = String(r[C.name]).trim(), pay = String(r[C.payDay]).trim(), cyc = String(r[C.cycle]).trim();
     if (pay && !(Number(pay) >= 0)) bad.push(name + ' 的結帳日「' + pay + '」');
     if (cyc && !/^\d{1,2}\s*-\s*\d{1,2}$/.test(cyc)) bad.push(name + ' 的結帳週期「' + cyc + '」'); // 被試算表變成日期也會在這裡擋下
-    var o = { name: name, payDay: Number(pay) || 0, cycle: cyc, marcoName: String(r[C.marcoName]).trim() };
+    var o = { name: name, payDay: Number(pay) || 0, cycle: cyc, marcoName: mk < 0 ? '' : String(r[mk]).trim(), memo: memo < 0 ? '' : String(r[memo]).replace(/\s+/g, ' ').trim().slice(0, 80) };
     Object.keys(F).forEach(function (k) { o[k] = String(r[F[k]]).toUpperCase() === 'TRUE'; });
     return o;
   });

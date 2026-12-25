@@ -353,7 +353,9 @@
       L.forEach(function (b) {
         var x = b._c = by[norm(nameOf(b))] || null, elec = x && x.file && !x.paper; // 只要電子檔的不印紙本明細；帳單、收據、信封照各自的勾選
         b._d = { bill: !x || x.bill !== false, detail: !elec && !!(x && x.detail && !x.a5), receipt: !!(x && x.receipt && !x.farm), farm: !!(x && x.farm), a5: !!(x && x.a5), env: false, big: false, file: !!(x && x.file) };
+        var odd = b._d.receipt && /收據/.test(x.memo || ''); // 備註有寫收據要特別開的（要寫品名、金額不同…），程式照帳單開會不對，不先勾
         if (b._d.detail || b._d.a5) b._d.big = true; else b._d.env = b._d.bill || b._d.receipt || b._d.farm; // 沒有紙本的不印信封，信封那一疊才會跟文件對得上
+        b._odd = odd; if (odd) b._d.receipt = false;
       });
       var wide = {}; L.forEach(function (b) { if (b._d.big) wide[envKey(b)] = 1; }); // 同一家好幾張帳單只用一個信封，有一張要大的就都用大的
       L.forEach(function (b) {
@@ -390,6 +392,8 @@
     var t = []; if (b._err) t.push('<b style="color:#b71c1c">' + esc(b._err) + '</b>');
     if (b._c && b._c.file && !b._c.paper && b._c.detail) t.push('明細只給電子檔');
     if (b._c && b._c.invoice) t.push('<b style="color:#8a5a00">要開發票（人工）</b>');
+    if (b._odd) t.push('<b style="color:#b71c1c">收據要另外開，沒有先勾</b>');
+    if (b._c && b._c.memo) t.push('<b style="color:#8a5a00">備註：' + esc(b._c.memo) + '</b>');
     if (b.billStatus === 'CheckOut') t.push('已付款');
     if (!b._c) t.push('客戶資料對不到');
     if (b._l && !b._err && (b._d.env || b._d.big) && addrBad(b)) t.push('<b style="color:#b71c1c">信封地址沒有縣市，請手寫補上</b>');

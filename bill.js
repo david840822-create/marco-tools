@@ -347,7 +347,7 @@
       // stop＝不能從這裡出帳（不能勾）；warn＝先看過，不預先勾；note＝知道就好
       if (HOLD[k]) g.stop = HOLD[k];
       else if (g.budget) g.stop = '預算制客戶：馬可的金額不是要收的金額，不能從這裡出帳';
-      else if (!g.c) g.stop = '帳務系統「客戶資料」找不到這個名稱。平常當場收現金的不用理；要月結的請加一列，或在「馬可客戶名稱」欄填對照，再按「只重讀客戶資料」';
+      else if (!g.c) g.stop = '帳務系統「客戶資料」找不到這個名稱。平常當場收現金的不用理；要月結的請加一列；兩邊名稱不同的，在「馬可客戶名稱」欄填對照（沒有這一欄就在最右邊加），再按「只重讀客戶資料」';
       else if (g.per.bad) g.stop = '客戶資料的「結帳週期」看不懂（' + g.c.cycle + '），請改成像 26-25';
       else if (!g.due) g.stop = '客戶資料沒有「結帳日」天數，算不出付款期限';
       else if (g.c.twice) g.stop = '客戶資料有兩列同名（或對到同一個馬可客戶名稱），天數或週期不一樣，請留一列';
@@ -357,6 +357,7 @@
       if (!g.budget && g.old.length >= 5) g.warn.push('前兩個月有 ' + g.old.length + ' 張都沒從馬可出帳，可能不是用馬可出帳的客戶，先確認');
       if (g.now.length && g.per.to === asOf && today > asOf) g.warn.push('訂單是 ' + asOf.slice(5) + ' 讀的，後來加的單沒有算進來，請重按「開始檢查」');
       if (g.now.length && g.per.to > asOf) g.warn.push('帳款期間到 ' + g.per.to.slice(5) + ' 才結束，現在出帳會漏掉後面的單');
+      if (g.c && g.c.memo) g.note.push('備註：' + g.c.memo);
       if (g.now.length && g.per.to === asOf && today === asOf) g.note.push('今天是最後一天，之後再加的單不會算進來');
       if (sameName[g.name] > 1) g.note.push('這家有 ' + sameName[g.name] + ' 個採購單位，一個開一張');
       if (g.due && g.due !== g.due0) g.note.push('付款期限原本是 ' + g.due0.slice(5) + '，已經過了，改成今天');
