@@ -235,12 +235,12 @@
         var p = parts[i], pk = p[0] + '|' + p[1], tag = p[2] ? '「' + p[2] + '」' : p[0].slice(5).replace('-', '/') + '～' + p[1].slice(5).replace('-', '/') + ' 到貨', m = null, zero = 0, some = false;
         var c0 = use && use.parts[pk];
         if (c0) {
-          var keepIt = save.again && c0.at >= use.run; // 這一輪剛讀過、中途被關掉的，接著用
+          var keepIt = save.again && c0.n && c0.at >= use.run; // 這一輪剛讀過、中途被關掉的，接著用
           if (!keepIt && !use.all && c0.n && p[1] < hot) { // 早就到貨的：只問張數，沒變就用存的
             status('看 ' + tag + ' 的單有沒有變…');
             try { var ck = await openUnbilled(p[0], p[1], frames, '', 20); ck.f.remove(); keepIt = ck.n === c0.n; } catch (e) { if (STOP) throw e; }
           }
-          if (keepIt) { c0.list.forEach(function (o) { by[o.id] = Object.assign({}, o, { at: o.at || c0.at }); }); use.reused = true; if (P) P.base += c0.list.length; progBeat(Object.keys(by).length); continue; }
+          if (keepIt) { c0.list.forEach(function (o) { var t = o.at || c0.at; if (!by[o.id] || by[o.id].at <= t) by[o.id] = Object.assign({}, o, { at: t }); }); use.reused = true; if (P) P.base += c0.list.length; progBeat(Object.keys(by).length); continue; }
         }
         status('讀取 ' + tag + '、未出帳的訂單…');
         for (var t = 0; t < 3 && !m; t++) {
@@ -249,7 +249,7 @@
             o = await openUnbilled(p[0], p[1], frames, p[2]);
             if (!o.n) { if (some || ++zero < 2) continue; m = {}; if (!p[2] && p[0] <= ymd(new Date())) ZERO.push(p); break; } // 後台慢的時候也會顯示 0，要兩次都是 0、而且沒看過有單才算
             some = true;
-            m = await pageUnbilled(o, function (c) { status('讀取 ' + tag + '、未出帳的訂單…（' + c + '/' + o.n + '）　第 ' + (i + 1) + '/' + parts.length + (only ? ' 家' : ' 段') + '\n' + (only ? '請等一下，這個分頁不要關。' : '可以切去做別的事，這個分頁不要關。讀過的會存起來，中途關掉，下次會接著讀。')); progBeat(Object.keys(by).length + c); });
+            m = await pageUnbilled(o, function (c) { status('讀取 ' + tag + '、未出帳的訂單…（' + c + '/' + o.n + '）　第 ' + (i + 1) + '/' + parts.length + (only ? ' 家' : ' 段') + '\n' + (only ? '請等一下，這個分頁不要關。' : '可以切去做別的事（會慢一點），這個分頁不要關。讀過的會存起來，中途關掉，下次會接著讀。')); progBeat(Object.keys(by).length + c); });
           } catch (e) { if (STOP || t === 2 || (t && !o)) throw e; } finally { if (o) o.f.remove(); }
         }
         if (!m) throw new Error('讀不到 ' + tag + ' 的訂單，請再按一次「開始檢查」');
@@ -265,7 +265,10 @@
         raws.forEach(function (o) { if (!by[o.id] || by[o.id].at <= o.at) by[o.id] = o; });
         progBeat(Object.keys(by).length);
       }
-      if (tot && Object.keys(by).length >= tot) ZERO = []; // 加起來等於後台的總張數：那幾天是真的沒單
+      if (ZERO.length && tot) { // 有幾天讀到 0 張：再問一次總張數，剛好等於讀到的，才是真的沒單。問不到就留著警告
+        status('核對總張數…');
+        try { var all1 = await openUnbilled(from, to, frames, '', 20); all1.f.remove(); if (all1.n === Object.keys(by).length) ZERO = []; } catch (e) { if (STOP) throw e; }
+      }
       return Object.keys(by).map(function (k) { return by[k]; });
     } finally {
       frames.forEach(function (f) { f.remove(); });
@@ -512,6 +515,7 @@
       }
     } catch (e) { msg = '⚠ ' + g.name + ' 沒有重查成功，畫面還是原本的：' + e.message; }
     finally { COUNTS = keepC; ZERO = keepZ; MISS = keepM; busy(false); }
+    if (COACH && COACH.quit) { home(); return; }
     [].forEach.call(box.querySelectorAll('#mk-b-body .mk-b-ck'), function (c) { c.disabled = !!G[+c.dataset.i].stop; });
     build(); $('mk-b-body').scrollTop = top;
     var now = G.filter(function (x) { return x.buyerId === id && (x.now.length || x.old.length); });
@@ -525,6 +529,19 @@
     try { status('重讀帳務系統的客戶資料…'); RAW.by = customerMap(await readCustomers()); } catch (e) { alert('重讀失敗：' + e.message); }
     finally { busy(false); }
     build();
+  }
+  /* 後台改過運費群組（免運門檻、哪一家在哪一組）：重讀群組、全部重算，不用重抓訂單 */
+  async function reloadFreight() {
+    if (BUSY || !RAW) return;
+    busy(true); STOP = false; progStart(); $('mk-b-stop').textContent = '停止'; var fr = null, bad = '';
+    try { status('讀運費群組…'); fr = await readFreightSafe(RAW.T); halt(); await idb('readwrite', function (o) { return o.put({ at: Date.now(), fr: fr }, 'fr'); }); } catch (e) { bad = e.message; }
+    finally { busy(false); }
+    if (COACH && COACH.quit) { home(); return; }
+    if (fr) {
+      RAW.fr = fr; var ds = {}, l = RAW.orders.concat(RAW.billed); l.forEach(function (o) { (ds[o.date] = ds[o.date] || []).push(o); });
+      Object.keys(ds).forEach(function (d) { RAW.T.buildFreight(ds[d], fr); });
+    }
+    build(); if (bad) status('⚠ 運費群組沒有重讀成功，運費還是照原本的看：' + bad + '\n' + $('mk-b-st').textContent);
   }
   function bigFee(o) { return o.fg && Math.abs(o.fg.cur - o.fg.want) > 0.5; }
   function oldBad(o) { return [o.status !== 'Sent' ? '還沒已送達' : '', !(o.amount > 0) ? '金額 0' : '', o.noPrice ? o.noPrice + ' 項沒有價格' : '', o.fg && o.fg.cur - o.fg.want > 0.5 ? '運費收 ' + o.fg.cur + '，應該是 ' + o.fg.want : ''].filter(Boolean).join('、'); }
@@ -614,7 +631,7 @@
     var B = 'style="font:inherit;padding:2px 10px;margin-right:6px;cursor:pointer"';
     var th = '<tr style="background:#f3f6f4;text-align:left"><th></th><th>客戶</th><th>期間（到貨日）</th><th>張數</th><th>金額</th><th>付款期限</th><th>文件</th><th>要看的地方</th><th>結果</th></tr>';
     var h = '<style>#mk-bill td,#mk-bill th{padding:5px 8px;border-bottom:1px solid #eee;vertical-align:top}#mk-bill td:nth-child(n+3):nth-child(-n+6){white-space:nowrap}#mk-bill table{border-collapse:collapse;width:100%}</style>' +
-      '<div style="padding:4px 0 8px"><button id="mk-b-all" ' + B + '>勾沒問題的</button><button id="mk-b-none" ' + B + '>全部不勾</button><button id="mk-b-cust" ' + B + '>只重讀客戶資料</button>' + (RAW.only || COACH ? '' : '<button id="mk-b-upd" ' + B + '>更新到現在</button><button id="mk-b-full" ' + B + '>整個月重讀</button>') + '<button id="mk-b-csv" ' + B + '>下載清單</button><span style="color:#555">第一次先「全部不勾」，只勾 1 家試，沒問題再做其他家。</span></div>' +
+      '<div style="padding:4px 0 8px"><button id="mk-b-all" ' + B + '>勾沒問題的</button><button id="mk-b-none" ' + B + '>全部不勾</button><button id="mk-b-cust" ' + B + '>只重讀客戶資料</button><button id="mk-b-fr" ' + B + '>改過運費群組，重讀</button>' + (RAW.only || COACH ? '' : '<button id="mk-b-upd" ' + B + '>更新到現在</button><button id="mk-b-full" ' + B + '>整個月重讀</button>') + '<button id="mk-b-csv" ' + B + '>下載清單</button><span style="color:#555">第一次先「全部不勾」，只勾 1 家試，沒問題再做其他家。</span></div>' +
       (did.length ? '<div style="background:#e8f5e9;padding:6px 10px;border-radius:6px;margin-bottom:8px">✓ 這次已經出帳 ' + did.length + ' 家，共 ' + money(did.reduce(function (s, x) { return s + x.total; }, 0)) + '（不會再出現在下面）' + (odd.length ? '<div style="color:#b71c1c">請到「一般帳單」看：' + odd.map(function (x) { return esc(x.name + '（' + x.note + '）'); }).join('、') + '</div>' : '，都在「一般帳單」核對過。') + '</div>' : '') +
       '<table>' + th + main.map(function (g) {
       var i = G.indexOf(g), hot = g.warn.length, err = LASTERR[g.key];
@@ -639,7 +656,7 @@
     $('mk-b-none').onclick = function () { ['.mk-b-ck', '.mk-b-old'].forEach(function (k) { [].forEach.call(box.querySelectorAll(k), function (c) { c.checked = false; }); }); reset(); };
     [].forEach.call(box.querySelectorAll('.mk-b-re'), function (b) { b.onclick = function () { reread(G[+b.dataset.i]); }; });
     if ($('mk-b-upd')) { $('mk-b-upd').onclick = function () { $('mk-b-who').value = ''; run(); }; $('mk-b-full').onclick = function () { run('all'); }; }
-    $('mk-b-cust').onclick = reloadCustomers; $('mk-b-csv').onclick = csv;
+    $('mk-b-fr').onclick = reloadFreight; $('mk-b-cust').onclick = reloadCustomers; $('mk-b-csv').onclick = csv;
     $('mk-b-go').onclick = go;
     reset();
   }
@@ -826,6 +843,7 @@
         delete LASTERR[g.key]; g.at = Date.now(); g.say = ''; names.push(g.name);
         try {
           if (!dry && stale(g)) { say('先再查一次這一家…'); await recheck(g); if (STOP || !box.isConnected) throw new Error('停下來了，沒有生成'); }
+          if (!dry && unsure()[g.key]) throw new Error('另一個分頁剛剛按過這一家的生成，還不確定有沒有成功。先到「一般帳單」看'); // 每一家都重看一次，可能開了兩個分頁
           r = await makeBill(g, say); g.result = r;
           if (r.dry) { okN++; fails = 0; put(g, true, '✓ 演練通過 ' + money(r.total)); continue; }
           if (!r.ok) { // 沒看到成功（或說失敗，也可能是「出了但信沒寄成」）：去「一般帳單」查有沒有這一張
@@ -927,12 +945,12 @@
     COACH.step = step; e.style.display = '';
     var S = 'style="font:inherit;font-weight:700;padding:5px 16px;margin:6px 8px 0 0;border:0;border-radius:6px;background:#2e7d4f;color:#fff;cursor:pointer"', Q = 'style="font:inherit;padding:5px 12px;margin:6px 8px 0 0;cursor:pointer"';
     var T = {
-      1: '<b>第 1 步／共 4 步：系統幫你找客人</b><br>以前：自己進後台，一家一家選客人、選日期。<br>現在：系統自己找結帳日到了的客人，把單子抓出來檢查。<b>等大約一分鐘，不用按。</b>',
+      1: '<b>第 1 步／共 4 步：系統幫你找客人</b><br>以前：自己進後台，一家一家選客人、選日期。<br>現在：系統自己找結帳日到了的客人，把單子抓出來檢查。<b>大約一到三分鐘，等就好，不用按。</b>',
       2: '<b>第 2 步／共 4 步：看表格，跟你以前的算法比</b><br>白色＝檢查過沒問題，已經先打勾。紅色＝有地方要你看，右邊會寫是什麼；點藍色的號碼可以打開那張單。<br><b>挑一家，用你以前的方法算：張數和金額一樣嗎？</b>（差 0.1 是四捨五入，算一樣）<br><button id="mk-c-y" ' + S + '>一樣</button><button id="mk-c-n" ' + Q + '>不一樣</button>',
       3: '<b>第 4 步／共 4 步：完成了，剛剛沒有寄信給客人</b><br>表格最右邊「✓ 演練通過」＝系統填的金額跟後台算的一樣。寫「✗」的，也請告訴老闆。<br>正式做的時候步驟一樣，只差最後才真的寄給客人。<br>哪裡看不懂、跟以前不一樣，寫在這裡：<br><textarea id="mk-c-t" style="font:inherit;width:100%;max-width:760px;height:56px"></textarea><br><button id="mk-c-cp" ' + S + '>複製結果，貼到 LINE 給老闆</button><button id="mk-c-x" ' + Q + '>結束練習</button>',
       4: '<b>第 3 步／共 4 步：讓系統做給你看</b><br>以前：選客人、選起迄日期、一張一張勾、對金額、填付款期限。<br>現在：<b>按最下面的黃色按鈕，再按一次確認。</b>系統會自己做這些，做到「生成」前一步就停，不會寄信。<br><span style="font-size:14px">按鈕按不下去＝沒有客人打勾，在表格左邊勾一家。紅色的也可以勾來練習。</span>',
       6: '<b>沒有讀到資料</b><br>原因寫在下面。可以再試一次，還是不行就拍照傳給老闆。<br><button id="mk-c-re" ' + S + '>再試一次</button>',
-      5: '<b>找不到可以練習的客人</b><br>結帳日到了的客人現在都沒有還沒出帳的單。可以按「回首頁」→「整個月全部檢查」看看。'
+      5: '<b>找不到可以練習的客人</b><br>結帳日到了的客人現在都沒有還沒出帳的單。可以按「不練了」，再選「整個月全部檢查」看看。'
     };
     e.innerHTML = T[step] + (step === 3 ? '' : '<button id="mk-c-x" ' + Q + '>不練了</button>');
     $('mk-c-x').onclick = function () { if (BUSY) { COACH.quit = STOP = true; this.textContent = '收到，停下來中…'; return; } home(); };
@@ -976,5 +994,5 @@
   };
 
   home();
-  window.__MK_BILL = { home: home, practice: practice, coach: coach, coachText: coachText, due: due, partsOf: partsOf, loadSaved: loadSaved, saveSaved: saveSaved, savedOrders: savedOrders, stale: stale, recheck: recheck, run: run, reread: reread, progText: progText, raw: function () { return RAW; }, unsure: unsure, noteUnsure: noteUnsure, build: build, csvRows: csvRows, outcome: outcome, recentBills: recentBills, toOrder: toOrder,  go: go, groups: function () { return G; }, periodOf: periodOf, dueOf: dueOf, norm: norm };
+  window.__MK_BILL = { home: home, practice: practice, coach: coach, coachText: coachText, due: due, partsOf: partsOf, loadSaved: loadSaved, saveSaved: saveSaved, savedOrders: savedOrders, stale: stale, recheck: recheck, run: run, reread: reread, reloadFreight: reloadFreight, progText: progText, raw: function () { return RAW; }, unsure: unsure, noteUnsure: noteUnsure, build: build, csvRows: csvRows, outcome: outcome, recentBills: recentBills, toOrder: toOrder,  go: go, groups: function () { return G; }, periodOf: periodOf, dueOf: dueOf, norm: norm };
 })();
