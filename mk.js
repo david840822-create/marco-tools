@@ -4,6 +4,8 @@
  *   accept.js 檢查待接單（備註檢查＋常態OK清單＋接單）
  *   price.js  更新批次價格（今天的價格檔 → 匯出檔填價 → 匯入 → 核對）
  *   morning.js 會計早上核對（今天到貨：重量／實價品／運費檢查）
+ *   bill.js   會計月結帳單（用到貨日抓未出帳的訂單 → 檢查 → 生成帳單）
+ *   bill-docs.js 月結文件（列印帳單、明細、收據、A5 正本、信封；明細 Excel）
  */
 (function () {
   if (!/super-marco\.com$/.test(location.hostname)) {
@@ -24,12 +26,14 @@
     { icon: '🖨️', name: '產生出貨單', desc: '先自動分配車次，再依車號排序列印出貨明細', file: 'print.js' },
     { icon: '🔄', name: '自動匯入理貨結果', desc: '辦公室電腦開著：理貨裝箱按「全部確認回傳」後，自動匯入馬可（這個分頁要一直開著）', file: 'tally-import.js' },
     { icon: '☀️', name: '會計早上核對', desc: '今天到貨的訂單：重量、實價品、運費一次檢查；沒問題的可勾選改成已送達', file: 'morning.js' },
+    { icon: '🧾', name: '會計月結帳單', desc: '用到貨日抓未出帳的訂單，檢查運費後一次生成帳單（生成後會寄給客戶）', file: 'bill.js' },
+    { icon: '🖨️', name: '月結文件', desc: '帳單生成後用：一次印好帳單、明細、收據、A5 正本、信封，並下載給客人的明細 Excel', file: 'bill-docs.js' },
     { icon: '📝', name: '常態 OK 清單', desc: '打開 Google 試算表（主管在這裡審核）', url: SHEET_URL }
   ];
 
   var box = document.createElement('div');
   box.id = 'mk-menu';
-  box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:300px;background:#fff;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;overflow:hidden;';
+  box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:300px;background:#fff;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;max-height:calc(100vh - 32px);overflow-y:auto;';
   box.innerHTML = '<div style="display:flex;align-items:center;background:#2e7d4f;color:#fff;padding:8px 12px;"><b style="flex:1;font-size:16px;">馬可小幫手</b>' +
     '<button id="mk-menu-x" style="background:none;border:0;color:#fff;font-size:18px;cursor:pointer;" title="關閉">✕</button></div>' +
     ITEMS.map(function (it, i) {

@@ -43,7 +43,7 @@
 - 「車次沒分完」（`allocMissedMail_`：`okPendingReminder` 的 10:00、16:00 ＋ `checkAllocMissed` 的 19:00、00:30）**只寄客服**（`PRICE_REMIND_EMAIL`，沒設定才寄擁有者）。「異常紀錄」用 export（gid）讀，gviz 會把混合型別的欄讀成空白。
 - 2026-12-04 擁有者定的分工：**主管＝審核、把關；客服＝日常作業**，擁有者不收日常通知。歷史：12/02 前價格提醒 19:00 寄擁有者 → 12/02 改 21:30 寄客服 → 12/04 改 22:00 寄客服＋主管。改時間要重跑 `setupPriceReminder`；換收件人只改屬性。
 - **不要打開「專案設定」去看或改指令碼屬性**（價格密碼 `PRICE_KEY` 也顯示在那一頁）。要設定屬性：放一個只有一個函式的暫時檔（`setProperty`），在編輯器開那個檔、確認函式選單只有它、執行，再把暫時檔刪掉。
-- 正式專案「每日報價自動備份」的主程式是 `程式碼.gs`（另外有價格檔檢查、每日商品分組價；重量通知 `weight-alert.gs` 啟用後也是自己一個檔）：前 60 行是 `archiveDailyQuote` 那一段，後面整段就是 `apps-script/price-feed.gs`。排程跑的是最新存檔的程式（存檔就生效）；網路程式是部署的版本（2026-12-02 是第 7 版），要新版本才會變。
+- 正式專案「每日報價自動備份」的主程式是 `程式碼.gs`（另外有價格檔檢查、每日商品分組價；重量通知、價格備份保險、價格備份上鎖、讀客戶資料都各是一個檔）：前 60 行是 `archiveDailyQuote` 那一段，後面整段就是 `apps-script/price-feed.gs`（只有「會計月結帳單」那一段，`billingCustomers_`～`testBilling`，線上是放在「讀客戶資料」檔）。排程跑的是最新存檔的程式（存檔就生效）；網路程式是部署的版本（2026-12-25 是第 10 版：多了 `?action=billing`），要新版本才會變。
 - 重量沒匯入的通知信（`weight-alert.gs`，2026-12-16 擁有者交代）：晚上沒匯入 → 客服＋主任；沒匯入就印出貨單 → 客服＋生產部；早上有異常 → 會計。時間、門檻在 README「重量沒匯入的通知信」，是用 61 批真實紀錄挑的，要改先重播過再改、先問擁有者。`print.js` 的 `weightGap` 跟 `morning.js` 的整批判斷（PR 13）門檻要一致。
 - 測試通知信不要真的寄：用 Node 模擬 MailApp 重播；不要在「異常紀錄」留 `print-no-weight` 的測試列（排程看到就會寄給同事）。
 
@@ -66,6 +66,21 @@
 - 2026-12-16（使用者問「晚班沒有匯入重量時怎麼發現」）：整批看 `batchState`（那一批扣住、不能送達，會計按「照常核對」才放行，「異常紀錄」只記一列），單項看 `checkItem` 的 `no-weight`、`not-boxed`。門檻和試過的數字在 README「四之五」，改門檻要先跟使用者確認。起因之一：12/13 有一張秤重計價的單沒補重量就送達，照訂購件數當台斤收錢。
 - 自有訂單列表的 React 資料（`listRaw`：從表格列往上找 `memoizedProps.tableData.list`）有畫面上看不到的 buyerId、comment（下單備註）、freightAmount／derateAmount（單位是分，沒有運費是 null）、goods[].originalQuantity／remark。12/09～12/16 共 721 張單驗過：應付＝貨款＋運費−商家優惠。後台改版讀不到時退回用金額倒推，藍色區會紅字提醒。
 - 到貨日可以選今天和過去 7 天（`BACK_DAYS`，2026-12-21 擁有者同意）；不能開放明天以後。看前幾天時批次列表會自動翻頁（一頁只有 10 批），看今天的照舊只讀第一頁。
+
+## 會計月結帳單（bill.js，2026-12-24）
+- 說明在 README「四之六」。**生成帳單會寄信給客戶、收不回來**：測試一律 `__MK_BILL_DRYRUN`，並把 `goB.click();` 換成 throw；真的生成只能用使用者指定的測試客戶，測完作廢。
+- 使用者 2026-12-24 定的：會計看過總表按一次確認才生成（跑順再改全自動）；以前月份漏結的只列出來，不自動併入；給客戶的明細不要放內部備註，只留下單備註。
+- 有些客戶（預算制、部分醫院和機構）在馬可有訂單、但不從馬可出帳，訂單金額不是要收的金額。`bill.js` 遇到 `print.js` 的 `NO_PRICE` 名單就鎖住不能勾（「私人」「另購」除外），前兩個月有 5 張以上沒出帳的不預先勾。帳單會寄給客戶，這個防護不要拿掉。
+- 自有訂單列表的篩選：`billedStatus: ['1']`＝未出帳；React 資料有 `billed`、`createAt`、`deliverDate`。月曆是 rmdp，不能打字，只能點。
+- 按下「生成帳單」之後的任何錯誤都算「不確定」（`f.sent`），不可以改成可重試；成功與否以「一般帳單」為準（`recentBills`、`billsOf`）。測試要用滑鼠實際按過一遍：2026-12-25 發現檢查完按鈕是鎖住的，因為之前測試都是直接呼叫函式。
+- `localStorage` 的 `defaultOrderFilterData`、`bill-filter` 是使用者自己的篩選，用完一定還原。
+- `morning.js` 的 `__MK_MC_TEST` 介面（`readFreight`、`buildFreight`、`pickupOf`、`netFee`）給 bill.js 用，改名或拿掉會壞。
+
+## 月結文件（bill-docs.js，2026-12-24）
+- 說明在 README「四之七」。只讀不改；張數和金額要跟馬可帳單一致才印，這個檢查不要拿掉。
+- 自有訂單列表的篩選：客戶要用 `buyers: [{id, name, email, number}]`（`buyerIds` 會被忽略，等於沒篩）；`orderDate.to` **不含**那一天，`deliverDate.to` 含那一天。
+- 帳單內頁的 React 訂單資料 `goods` 只有第一項，明細要從自有訂單列表拿。
+- 從 `print.js` 原始碼抓 `NO_PRICE`、`COMPANY.phone`，從 `price.js` 的 `__MK_PRICE_TEST` 拿 `zip`，改名會壞。
 
 ## 自動匯入理貨結果（tally-import.js，2026-11-26）
 - 說明在 README「四之三」。資料來源＝理貨作業 App（另一個 Apps Script 專案，網址每台電腦自己貼，不進 repo）。

@@ -9,6 +9,8 @@
  *   ?action=picking&days=3 → {ok, files:[檔名], rows:[[訂單商品ID, 客戶, 品名, 原數量, 單位, 秤重公斤, 轉化公斤數, 是否轉化, 回填數量]],
  *                           box:[[訂單商品ID, 客戶, 品名, 數量, 單位, 秤重公斤, 需要採購]]（在「裝箱」分頁但沒進匯入頁的品項）}
  *       （最近幾天理貨表格「匯入馬可系統」分頁，給會計早上核對用）
+ *   ?action=billing → {ok, customers:[{name, payDay, cycle, marcoName, bill, receipt, detail, paper, file, invoice, a5, first, farm, trip}]}
+ *       （會計月結帳單 bill.js 用；帳務系統「客戶資料」，試算表 ID 在指令碼屬性 BILL_SHEET_ID）
  *   ?action=list → {ok, today:'yyyy-MM-dd'（作業日：凌晨 0～6 點算前一天）, files:[{id, name, date:'yyyy-MM-dd'}]}（最新在前，最多 15 個）
  *   ?id=檔案ID   → {ok, name, date, header:[A..L 標題], rows:[[A..L], ...]}（只接受報價資料夾裡的價格檔）
  *   失敗 → {ok:false, error, badKey?}
@@ -43,6 +45,7 @@ function priceFeed_(p) {
   if (String(p.key || '') !== key) return { ok: false, badKey: true, error: '密碼不對' };
   if (p.action === 'log') return logUpdate_(p);
   if (p.action === 'picking') return pickingRows_(Number(p.days) || 3);
+  if (p.action === 'billing') return billingCustomers_();
   if (p.action === 'list') return listPriceFiles_();
   if (p.id) return loadPriceFile_(p.id);
   return loadTodayPrices_();
@@ -50,6 +53,45 @@ function priceFeed_(p) {
 
 var PRICE_FILE_RE = /^商品分組價\(行政每日更新價格\) (\d{3,4})(?: (\d{6}))?\.xlsx$/;
 var MONTH_FOLDER_RE = /^(\d{4})年(\d{1,2})月報價資料$/;
+
+/* 會計月結帳單（bill.js）：讀帳務系統「客戶資料」分頁，只讀不寫。
+ * 指令碼屬性 BILL_SHEET_ID＝打開「客戶資料」分頁時的整段網址（要有 gid=），不寫進程式。用標題找欄位，搬欄位也不會讀錯；
+ * 不回傳收款帳號和帳號後五碼。跟 okLogRows_ 一樣用匯出 CSV 讀，不用 SpreadsheetApp：
+ * 那會多要一個 Google 權限，沒按允許之前整個專案（價格、備份、提醒信）都可能停。 */
+function billingCustomers_() {
+  var u = PropertiesService.getScriptProperties().getProperty('BILL_SHEET_ID') || '', id = /\/d\/([\w-]+)/.exec(u), gid = /gid=(\d+)/.exec(u);
+  if (!id || !gid) return { ok: false, error: '還沒設定帳務系統試算表（指令碼屬性 BILL_SHEET_ID 要放「客戶資料」分頁的整段網址）' };
+  var res = UrlFetchApp.fetch('https://docs.google.com/spreadsheets/d/' + id[1] + '/export?format=csv&gid=' + gid[1],
+    { headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() }, muteHttpExceptions: true });
+  if (res.getResponseCode() !== 200) return { ok: false, error: '讀不到帳務系統的「客戶資料」（' + res.getResponseCode() + '）' };
+  return billingRows_(Utilities.parseCsv(res.getContentText()));
+}
+function billingRows_(v) {
+  var head = (v[0] || []).map(function (x) { return String(x).trim(); });
+  function col(t) { for (var i = 0; i < head.length; i++) if (head[i].indexOf(t) === 0) return i; return -1; }
+  var C = { name: '客戶名稱', payDay: '結帳日', cycle: '結帳週期' };
+  var F = { bill: '帳單', receipt: '收據', detail: '明細', paper: '紙本', file: '電子檔', invoice: '發票', a5: 'A5正本', first: '優先' };
+  var miss = [], bad = [];
+  Object.keys(C).forEach(function (k) { var i = col(C[k]); if (i < 0) miss.push(C[k]); C[k] = i; });
+  Object.keys(F).forEach(function (k) { var i = col(F[k]); if (i < 0) miss.push(F[k]); F[k] = i; });
+  var farm = col('農民收據'); if (farm >= 0) F.farm = farm; // 可有可無的欄位
+  var trip = col('隔趟結'); if (trip >= 0) F.trip = trip; // 可有可無：不是月底結、下一趟收款時就開帳單的客戶
+  var mk = col('馬可客戶名稱'), memo = col('備註'); // 也是可有可無：兩邊名稱不同才要填的對照、會計自己看的備註（只顯示在會計的畫面，不會印給客戶）
+  if (miss.length) return { ok: false, error: '「客戶資料」少了欄位：' + miss.join('、') };
+  var out = v.slice(1).filter(function (r) { return String(r[C.name]).trim(); }).map(function (r) {
+    var name = String(r[C.name]).trim(), pay = String(r[C.payDay]).trim(), cyc = String(r[C.cycle]).trim();
+    if (pay && !(Number(pay) >= 0)) bad.push(name + ' 的結帳日「' + pay + '」');
+    if (cyc && !/^\d{1,2}\s*-\s*\d{1,2}$/.test(cyc)) bad.push(name + ' 的結帳週期「' + cyc + '」'); // 被試算表變成日期也會在這裡擋下
+    var o = { name: name, payDay: Number(pay) || 0, cycle: cyc, marcoName: mk < 0 ? '' : String(r[mk]).trim(), memo: memo < 0 ? '' : String(r[memo]).replace(/\s+/g, ' ').trim().slice(0, 80) };
+    Object.keys(F).forEach(function (k) { o[k] = String(r[F[k]]).toUpperCase() === 'TRUE'; });
+    return o;
+  });
+  if (bad.length) return { ok: false, error: '「客戶資料」有看不懂的內容，請先改好：' + bad.slice(0, 5).join('、') };
+  if (out.length < 50) return { ok: false, error: '「客戶資料」只讀到 ' + out.length + ' 家，可能沒讀完整' };
+  return { ok: true, customers: out };
+}
+/* 貼上後先在編輯器選這個執行一次：紀錄出現 true 和家數才部署 */
+function testBilling() { var r = billingCustomers_(); console.log(r.ok, r.error || r.customers.length); }
 
 /* 作業日：凌晨 0～6 點算前一天 */
 function workDay_() {
