@@ -192,7 +192,10 @@
     if (!d) return (b._o && b._o.length ? b._o[b._o.length - 1].deliverAddress : '') || '';
     return /^\d{0,6}.{1,2}[縣市]/.test(d) ? d : (areaKey(s) && AREA[areaKey(s)] || '') + d;
   }
-  function addrBad(b) { return !/^\d{0,6}\s*.{1,2}[縣市].{1,3}[區鄉鎮市]/.test(addrOf(b)); } // 只看有沒有「市」字，會被路名裡的「市」騙過
+  /* 客戶資料的備註寫「要寄○○縣市…號」→ 信封改印那個地址（帳單上的地址照馬可，不變） */
+  function memoAddr(b) { var m = /寄(?:到|至|去|給)?[\s:：]*((?:\d{3,6}\s*)?[^\d\s,，、。;；]{1,2}[縣市][^,，、。;；\s]*號(?:[^,，、。;；\s]*樓(?:之\d+)?)?)/.exec(b._c && b._c.memo || ''); return m ? m[1] : ''; }
+  function mailOf(b) { return memoAddr(b) || addrOf(b); }
+  function addrBad(b) { return !/^\d{0,6}\s*.{1,2}[縣市].{1,3}[區鄉鎮市]/.test(mailOf(b)); } // 只看有沒有「市」字，會被路名裡的「市」騙過
 
   /* ---------- 文件內容 ---------- */
   function capital(n) { // 國字大寫金額
@@ -271,7 +274,7 @@
   function farmOk() { var f = farm(); return !!(f.name && f.addr && f.id); }
   function hEnv(b) {
     var s = sup(b), who = b.buyerContactName || '';
-    return '<section class="env"><div class="fr">' + esc(s.name) + '<br>' + esc(s.addr) + '<br>' + esc(s.tel) + '</div><div class="tn"><div>' + esc(addrOf(b)) + '</div><b>' + esc(nameOf(b)) + '</b><div>' + esc(who && norm(who) !== norm(nameOf(b)) ? who + '　啟' : '會計　啟') + '</div></div></section>';
+    return '<section class="env"><div class="fr">' + esc(s.name) + '<br>' + esc(s.addr) + '<br>' + esc(s.tel) + '</div><div class="tn"><div>' + esc(mailOf(b)) + '</div><b>' + esc(nameOf(b)) + '</b><div>' + esc(who && norm(who) !== norm(nameOf(b)) ? who + '　啟' : '會計　啟') + '</div></div></section>';
   }
   var CSS = '*{box-sizing:border-box}body{margin:0;font:11pt/1.45 "Noto Sans TC","Microsoft JhengHei",sans-serif;color:#000;background:#fff}h1{font-size:17pt;margin:0}table{width:100%;border-collapse:collapse}th,td{padding:1.1mm 1.5mm;text-align:left;border-bottom:.2mm solid #999}thead{display:table-header-group}tr{break-inside:avoid}.r{text-align:right;font-variant-numeric:tabular-nums}.pg{break-after:page;padding:0 .6mm}.pg:last-child{break-after:auto}' +
     '.hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:.5mm solid #000;padding-bottom:2mm;margin-bottom:3mm}.to{display:flex;justify-content:space-between;gap:8mm;margin-bottom:3mm}.to b{font-size:15pt}.to div{text-align:right}.sum{display:flex;gap:10mm;border:.3mm solid #000;padding:2.5mm 4mm;margin-bottom:4mm}.sum small{display:block}.sum b{font-size:15pt}.tt td{font-weight:700;border-top:.4mm solid #000}.ft{margin-top:4mm;font-size:9pt}' +
@@ -369,7 +372,7 @@
       var due = {}; L.forEach(function (b) { var t = +new Date(b.settleDate); if (!(due[b.buyerId] <= t)) due[b.buyerId] = t; }); // 同一家的帳單排在一起
       L.sort(function (a, b) { var p = (b._c && b._c.first ? 1 : 0) - (a._c && a._c.first ? 1 : 0); return p || due[a.buyerId] - due[b.buyerId] || a.buyerId - b.buyerId || new Date(a.settleDate) - new Date(b.settleDate); });
       var seen = L.filter(function (b) { return dn[b.id] && b.billStatus !== 'CheckOut'; }).length, nod = !warn && L.length && !L.some(function (b) { var c = b._c; return c && (c.receipt || c.detail || c.file || c.farm); });
-      render(); status(L.length ? month + ' 出的帳單 ' + L.length + ' 張（已付款的沒有預先勾）。' + (seen ? '\n其中 ' + seen + ' 張以前開過列印頁，開過的那幾種沒有預先勾；卡紙或沒印好，自己再勾起來。' : '') + (nod ? '\n⚠ 客戶資料還沒有人勾收據、明細或電子檔，現在只會印帳單和信封。' : '') + '\n確認要印的，再按下面 ①②③④；每一疊的客戶順序都一樣，方便裝信封。' + warn : '這個月還沒有帳單。請先用「會計月結帳單」生成。' + warn);
+      render(); status(L.length ? month + ' 出的帳單 ' + L.length + ' 張（已付款的沒有預先勾）。' + (seen ? '\n其中 ' + seen + ' 張以前開過列印頁，開過的那幾種沒有預先勾；卡紙或沒印好，自己再勾起來。' : '') + (nod ? '\n⚠ 客戶資料還沒有人勾收據、明細或電子檔，現在只會印帳單和信封。' : '') + '\n確認要印的，再按下面 ①②③④⑤；每一疊的客戶順序都一樣，方便裝信封。' + warn : '這個月還沒有帳單。請先用「會計月結帳單」生成。' + warn);
     } catch (e) { status('發生錯誤：' + e.message); console.error(e); } finally { lock(false); refresh(); }
   }
   $('mk-d-run').onclick = run;
@@ -394,6 +397,7 @@
     if (b._c && b._c.invoice) t.push('<b style="color:#8a5a00">要開發票（人工）</b>');
     if (b._odd) t.push('<b style="color:#b71c1c">收據要另外開，沒有先勾</b>');
     if (b._c && b._c.memo) t.push('<b style="color:#8a5a00">備註：' + esc(b._c.memo) + '</b>');
+    if (b._d.env || b._d.big) { if (memoAddr(b)) t.push('<b style="color:#1b5e20">信封印備註的地址</b>'); else if (/寄/.test(b._c && b._c.memo || '')) t.push('<b style="color:#b71c1c">備註有寫到寄送，信封地址請自己看過</b>'); }
     if (b.billStatus === 'CheckOut') t.push('已付款');
     if (!b._c) t.push('客戶資料對不到');
     if (b._l && !b._err && (b._d.env || b._d.big) && addrBad(b)) t.push('<b style="color:#b71c1c">信封地址沒有縣市，請手寫補上</b>');
