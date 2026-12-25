@@ -153,11 +153,15 @@
       } finally { f.remove(); }
     });
   }
-  async function billOrderIds(b) { // 帳單內頁列出的訂單 ID，最準但慢，只有對不起來才用
+  async function billOrderIds(b) { // 帳單內頁列出的訂單 ID，最準但慢，只有對不起來才用；後台慢的時候會只讀到第一頁，少了就再讀一次
+    var r = await billOrderIds1(b); return r.length < b.orderCount ? billOrderIds1(b) : r;
+  }
+  async function billOrderIds1(b) {
     var f = openFrame('/bill/detail/' + b.id);
     function rd(doc) { return fiber(doc, function (p) { return Array.isArray(p.data) && p.data[0] && p.data[0].orderNumAlias ? p.data : null; }); }
     try {
       if (!await waitFor(steady(function () { return Object.keys(rd(f.contentDocument)).join(); }, 3), 40000)) return [];
+      if (b.orderCount > 10) await waitFor(function () { return [].find.call(f.contentDocument.querySelectorAll('p'), function (e) { return /每頁顯示筆數/.test(e.textContent); }); }, 15000); // 換頁的按鈕比表格晚出現
       await size100(f.contentDocument, Math.min(b.orderCount || 1, 100));
       return Object.keys(await readPages(f.contentDocument, rd));
     } finally { f.remove(); }
