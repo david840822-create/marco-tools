@@ -7,7 +7,7 @@
  * 第一次使用：函式選單選 TL_setup → 執行 → 授權。
  *   會建好：疏失記錄表格、客服交接記錄表格（原本的空白分頁）、每週盤點、
  *          人員名單、客戶名單、下拉選單設定，並設定「編輯時自動處理」和
- *          每天 08:00、17:00 寄提醒信（有事要處理才寄；週一～六哪天沒有任何疏失紀錄也一定寄）。
+ *          每天 08:00 寄提醒信；下午 16:00、17:00、18:00 檢查，有今天的疏失就寄（寄過就停），沒有就先問會計。
  *   再跑一次 TL_setup 是安全的：只會重設格式／下拉／公式，不會動已經填的資料。
  *
  * 這個檔案在 GitHub 是公開的：不要寫入信箱、客戶資料。
@@ -124,7 +124,7 @@ function TL_setup() {
   SpreadsheetApp.flush();
   // 客戶名單第一次同步（抓近 45 天的理貨表格）。時間不夠會停在一半，之後每小時自動接著抓。
   var r = TL_syncCustomers_(ss, t0 + 4.5 * 60 * 1000);
-  Logger.log('完成：三張表、下拉選單、自動處理、每天 08:00／17:00 提醒信都設定好了。\n' +
+  Logger.log('完成：三張表、下拉選單、自動處理、每天 08:00／16:00～18:00 提醒信都設定好了。\n' +
     '客戶名單：看了 ' + r.files + ' 個理貨表格，新增 ' + r.added + ' 家客戶' + (r.more ? '（還沒看完，之後每小時會自動接著做）' : '') + '。');
 }
 
@@ -277,7 +277,7 @@ function TL_applyHide_(sh) {
  * 哪個部門給誰：「下拉選單設定」分頁 G 欄（跟 B 欄的部門同一列；兩個人用「、」隔開）。公開版程式不寫人名。
  * 規則：
  *   - 負責人空白＋有責任部門 → 填那個部門的負責人。
- *   - 責任部門也空白 → 用類型判斷（只判斷有把握的：數量錯、登打錯、採購問題、品質不良），其他的請登記的人選部門。
+ *   - 責任部門也空白 → 用類型、內容判斷；看不出來先給生產（理貨）（2026-12-25 擁有者要求：先派一個，錯了再退）。
  *   - 「不是我的」＋原因＋部門都有 → 第一次直接轉過去；第二次（或那個部門沒有負責人）交給「待確認」的負責人決定。
  *   - 已經有負責人的，只改「責任部門」不會換人（處理的人查清楚後會更正部門）；
  *     例外：被退件、等「待確認」負責人決定的，選了部門就轉過去。 */
@@ -307,7 +307,7 @@ function TL_fixDept_(dept, type, what) {
   return dept;
 }
 
-// 用類型（品質不良再看內容）猜部門；沒把握回 ''
+// 用類型（品質不良再看內容）猜部門；一定會回一個部門
 function TL_guessDept_(type, what) {
   type = String(type || ''); what = String(what || '');
   if (TL_noKeyIn_(what)) return '生產（理貨）';
@@ -319,7 +319,17 @@ function TL_guessDept_(type, what) {
     if (/壓|撞|破|損壞|表面|表皮|外觀|爛/.test(what)) return '生產（理貨）'; // 一看就知道、出貨前沒挑出來的
     return '採購';
   }
-  return '';
+  // 2026-12-25 擁有者要求：不要留「還沒指派」，先派一個，錯了再用「不是我的」退回來
+  if (type === '送錯客戶' || type === '延遲送達') return '物流';
+  if (type === '價格、報價錯') return '行政';
+  if (type === '品項錯' || type === '秤重錯' || type === '漏送、少送') return '生產（理貨）';
+  // 沒選類型、或選「其他」：看內容；真的看不出來先給生產（理貨）
+  if (/少送|漏送|沒送到|少.{0,4}[個包箱件斤]/.test(what)) return '生產（理貨）';
+  if (/送錯|晚到|遲到|延遲/.test(what)) return '物流';
+  if (/未採購|沒採購|漏採購|少採購|缺貨/.test(what)) return '台中採購';
+  if (/品質|黑心|過熟|有蟲|腐爛|發霉/.test(what)) return TL_guessDept_(TL.QUALITY, what);
+  if (/價格|報價|單價|告知客戶|打錯|抄單|貨單/.test(what)) return '行政';
+  return '生產（理貨）';
 }
 
 // 處理一列（會直接寫進表格、也會改 v）。回 {msg, mail}；沒事回 null。force：寄信前整批補，不等「當下怎麼處理」填完
@@ -494,16 +504,89 @@ function TL_sortAfterApi_(ss, results) {
 
 /* ================= 每天 08:00、17:00 提醒信（觸發器） =================
  * 2026-12-07 擁有者要求：拿掉 00:00；沒有要處理的事就不寄；信裡只列有事的項目（0 件的、「今天登記了哪些」都不列）。
- * 2026-12-14 擁有者要求：疏失每天都會有，週一～六哪天一筆都沒有 → 一定寄、最上面警示（17:00 查今天、08:00 查昨天；週日休息不算）。 */
+ * 2026-12-14 擁有者要求：疏失每天都會有，週一～六哪天一筆都沒有 → 一定寄、最上面警示（08:00 查昨天；週日休息不算）。
+ * 2026-12-25 擁有者要求：下午改成 16:00、17:00、18:00 各檢查一次。有今天的疏失 → 寄，當天後面就不用再查；
+ *   沒有 → 只問會計是不是真的沒有。18:00 還是沒有 → 再催會計、通知擁有者，其他人照常收自己還沒結案的。週六寄擁有者這週登記情況。 */
 
 function TL_remind() {
   try { TL_routeNow(); } catch (x) { console.error(x); }   // 還沒指派的先指派
   try { TL_sortErrNow(); } catch (x) { console.error(x); } // 再照日期排好；排不了照樣寄
   var now = new Date(), qualitySent = false;
-  if (Number(Utilities.formatDate(now, TL.TZ, 'H')) < 12) {
-    try { qualitySent = TL_sendQuality_(false, now); } catch (x) { console.error(x); }
-  }
+  if (Number(Utilities.formatDate(now, TL.TZ, 'H')) >= 12) { TL_afternoon_(now); return; }
+  try { qualitySent = TL_sendQuality_(false, now); } catch (x) { console.error(x); }
   TL_sendReminder_(false, now, qualitySent);
+}
+
+/* 下午的檢查。每天的情形記在指令碼屬性 TL_DAYLOG：{日期: {asked: 問過會計幾次, at: 幾點看到有登記, done: 當天結束了}} */
+function TL_afternoon_(now) {
+  var props = PropertiesService.getScriptProperties();
+  var key = Utilities.formatDate(now, TL.TZ, 'yyyy/MM/dd'), hm = Utilities.formatDate(now, TL.TZ, 'HH:mm');
+  var log = {};
+  try { log = JSON.parse(props.getProperty('TL_DAYLOG') || '{}'); } catch (x) { console.error(x); }
+  var d = log[key] || { asked: 0 };
+  if (d.done) { console.log('今天已經寄過，不用再查'); return; }
+  var ss = SpreadsheetApp.openById(TL.SS_ID);
+  var count = TL_rows_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length).filter(function (v) {
+    return v[TL_E.WHAT] !== '' && TL_dayKey_(v[TL_E.DATE]) === key;
+  }).length;
+  var plan = TL_afternoonPlan_(count, Utilities.formatDate(now, TL.TZ, 'u'), hm);
+  if (plan.ask) {
+    d.asked++;
+    try { TL_askClerk_(ss, now, d.asked, plan.send); } catch (x) { console.error('問會計的信沒寄成功：' + x); }
+  }
+  if (plan.send) {
+    TL_sendReminder_(false, now, false);
+    d.done = true;
+    if (count) d.at = hm;
+  }
+  log[key] = d;
+  Object.keys(log).sort().slice(0, -14).forEach(function (k) { delete log[k]; });
+  props.setProperty('TL_DAYLOG', JSON.stringify(log));
+  if (plan.week) {
+    try { TL_sendWeekLog_(log, now); } catch (x) { console.error('這週登記情況沒寄成功：' + x); }
+  }
+}
+
+// 要做什麼：ask 問會計、send 寄提醒信（當天結束）、week 寄這週登記情況。weekday：1～7（7＝週日）
+function TL_afternoonPlan_(count, weekday, hm) {
+  var last = hm >= '17:30'; // 觸發器前後會差 15 分鐘，18:00 那次可能提早
+  var off = weekday === '7';
+  var send = count > 0 || off || last;
+  return { ask: count === 0 && !off, send: send, week: send && weekday === '6' };
+}
+
+function TL_askClerk_(ss, now, times, last) {
+  var to = TL_mailsOf_(TL_people_(ss), TL_deptOwners_(ss)['會計']);
+  if (!to.length) { console.warn('會計沒有信箱可以寄'); return; }
+  var md = Utilities.formatDate(now, TL.TZ, 'M/d');
+  var b = TL_mailBody_([
+    { title: '⚠️ 今天 ' + md + ' 到現在一筆疏失都沒有登記，請確認', items: [
+      '有疏失：請現在登記到疏失記錄表格（或用記錄小幫手），登記好系統就會寄給負責的人。',
+      '真的沒有：請直接回覆這封信，寫「今天沒有疏失」。'] },
+    { title: last ? '這是今天最後一次提醒' : '接下來', items: [
+      last ? '已經通知老闆今天沒有登記。' : '下一個整點還沒有登記，會再提醒一次（最晚到 18:00）。'] }
+  ], TL_errLink_(ss), { title: '📋 今天真的沒有疏失嗎？', sub: md + '｜第 ' + times + ' 次提醒', now: now });
+  MailApp.sendEmail({ to: to.join(','), subject: '【記錄表】' + md + ' 今天真的沒有疏失嗎？請確認' + (times > 1 ? '（第 ' + times + ' 次）' : ''),
+    body: b.text, htmlBody: b.html, name: '記錄表提醒' });
+}
+
+// 週六寄給擁有者：這週每天幾點看到登記、問了會計幾次
+function TL_weekLines_(log, now) {
+  var out = [], missed = 0;
+  for (var i = 5; i >= 0; i--) {
+    var t = new Date(now.getTime() - i * 24 * 3600 * 1000), k = Utilities.formatDate(t, TL.TZ, 'yyyy/MM/dd'), d = log[k];
+    var head = Utilities.formatDate(t, TL.TZ, 'M/d') + '（週' + '一二三四五六日'.charAt(Number(Utilities.formatDate(t, TL.TZ, 'u')) - 1) + '）：';
+    if (d && d.done && !d.at) missed++;
+    out.push(head + (!d ? '沒有檢查紀錄' : d.at ? '🟢 ' + d.at + ' 檢查時已登記' : '🔴 到最後一次檢查都沒有登記') + (d && d.asked ? '，提醒會計 ' + d.asked + ' 次' : ''));
+  }
+  return { lines: out, missed: missed };
+}
+
+function TL_sendWeekLog_(log, now) {
+  var w = TL_weekLines_(log, now), ss = SpreadsheetApp.openById(TL.SS_ID);
+  var b = TL_mailBody_([{ title: '這週有 ' + w.missed + ' 天到下班都沒有登記', items: w.lines }], TL_errLink_(ss),
+    { title: '📋 這週疏失登記情況', sub: Utilities.formatDate(now, TL.TZ, 'M/d') + '｜沒登記 ' + w.missed + ' 天', now: now });
+  MailApp.sendEmail({ to: Session.getEffectiveUser().getEmail(), subject: '【記錄表】這週疏失登記情況：沒登記 ' + w.missed + ' 天', body: b.text, htmlBody: b.html, name: '記錄表提醒' });
 }
 
 // 測試用：只寄給自己（執行的人），沒有待處理也寄。會寄兩封：自己的提醒信、品質信（都是早上 8 點那封的樣子）
@@ -585,8 +668,8 @@ function TL_buildReminders_(o) {
     var myUn = (isMe || has(registrars)) ? unassigned : []; // 沒選部門的：請登記的人補
 
     var sections = [], subj = [];
-    if (noErrDay) {
-      sections.push({ title: '⚠️ ' + checkWhen + '一筆疏失紀錄都沒有', items: [
+    if (noErrDay && (isMe || !isToday)) { // 下午那封：會計另外問過了，這裡只告訴擁有者
+      sections.push({ title: '⚠️ ' + checkWhen + '一筆疏失紀錄都沒有', items: isToday ? ['16:00、17:00、18:00 都查過，已經寄信請會計確認。'] : [
         '疏失每天都會有（只有週日休息不算）。請負責登記的人確認：是真的沒有疏失，還是還沒 key in？',
         '還沒登記的，請馬上用記錄小幫手或直接填進疏失記錄表格。'] });
       subj.push('⚠️ ' + (isToday ? '今天' : '昨天 ' + Utilities.formatDate(checkDay, TL.TZ, 'M/d') + ' ') + '沒有疏失紀錄（是真的沒有，還是還沒 key in？）');
@@ -1046,7 +1129,7 @@ function TL_setupPeople_(ss) {
   var heads = ['姓名', '部門', '信箱', '收提醒信', '備註'];
   sh.getRange(1, 1, 1, heads.length).setValues([heads]).setFontWeight('bold').setBackground(TL.C_BANNER);
   sh.getRange('A1').setNote('疏失表、客服交接表的「負責人／接手人／責任人」下拉選單就是這一欄。\n新同事加在最下面；離職的整列刪掉。');
-  sh.getRange('C1').setNote('每天 08:00、17:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
+  sh.getRange('C1').setNote(TL_REMIND_NOTE);
 
   var rows = [], names = {};
   var line = ss.getSheetByName(TL.LINE_PEOPLE);
@@ -1613,10 +1696,13 @@ function TL_setupTriggers_(ss) {
   TL_makeRemindTriggers_();
 }
 
-// 提醒信排程：每天 08:00、17:00（2026-12-24 擁有者要求下午那封從 16:30 改 17:00，因為會計常忙到 4、5 點才登記；12-07 拿掉 00:00）
+var TL_REMIND_NOTE = '每天 08:00 和下午（16:00～18:00，有今天的疏失就寄、一天一封）的提醒信，寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。';
+
+// 提醒信排程：每天 08:00、16:00、17:00、18:00（2026-12-25 擁有者要求；下午有寄過就不會再寄，見 TL_afternoon_）
 function TL_makeRemindTriggers_() {
-  ScriptApp.newTrigger('TL_remind').timeBased().atHour(8).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
-  ScriptApp.newTrigger('TL_remind').timeBased().atHour(17).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+  [8, 16, 17, 18].forEach(function (h) {
+    ScriptApp.newTrigger('TL_remind').timeBased().atHour(h).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
+  });
 }
 
 // 在編輯器手動執行：只重建提醒信排程＋更新人員名單 C1 的說明（不動其他設定、不寄信）
@@ -1626,9 +1712,9 @@ function TL_resetReminderTriggers() {
   });
   TL_makeRemindTriggers_();
   var sh = SpreadsheetApp.openById(TL.SS_ID).getSheetByName(TL.PEOPLE);
-  if (sh) sh.getRange('C1').setNote('每天 08:00、17:00 的提醒信寄給「收提醒信」有打勾、且有填信箱的人（有事要處理才寄）。');
+  if (sh) sh.getRange('C1').setNote(TL_REMIND_NOTE);
   var n = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'TL_remind'; }).length;
-  Logger.log('提醒信排程已重建：08:00、17:00（共 ' + n + ' 個）');
+  Logger.log('提醒信排程已重建：08:00、16:00、17:00、18:00（共 ' + n + ' 個）');
 }
 
 /* ================= 記錄小幫手（ChatGPT 自訂 GPT）收件口 =================
@@ -1755,7 +1841,7 @@ function TL_apiAdd_(ss, b) {
   var dept = '', owner = '';
   if (isErr) {
     dept = String(b.dept || '').trim();
-    // 2026-12-23 擁有者要求：小幫手送「待確認」不能直接算到擁有者頭上。先用類型判斷；判斷不出來就留空（還沒指派，請登記的人選）
+    // 2026-12-23 擁有者要求：小幫手送「待確認」不能直接算到擁有者頭上。改用類型、內容判斷
     if (dept === TL.UNSURE || TL_listCol_(ss, 2).indexOf(dept) < 0) dept = TL_guessDept_(type, what);
     dept = TL_fixDept_(dept, type, what);
     owner = TL_deptOwners_(ss)[dept] || '';
