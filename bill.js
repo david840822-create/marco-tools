@@ -111,7 +111,7 @@
   document.body.appendChild(box);
   var $ = function (id) { return box.querySelector('#' + id); };
   function status(s) { $('mk-b-st').textContent = s; }
-  var BUSY = false, G = [], STOP = false, RAW = null, COUNTS = [], ZERO = [], RESULTS = [], LASTERR = {}, HOLD = {}, WAKE = null, MISS = [], COACH = null, OPENED = 0; // OPENED＝幾點打開上次的結果
+  var BUSY = false, G = [], STOP = false, RAW = null, COUNTS = [], ZERO = [], RESULTS = [], LASTERR = {}, HOLD = {}, WAKE = null, MISS = [], COACH = null;
   /* 進度條：讀訂單要等後台（每 100 張十幾秒），中間畫面不動，所以每秒更新「已經跑多久、多久前有動」，讓人看得出是正常還是卡住 */
   var P = null, TICK = 0;
   function mmss(ms) { var x = Math.max(0, Math.round(ms / 1000)); return x < 60 ? x + ' 秒' : Math.floor(x / 60) + ' 分 ' + x % 60 + ' 秒'; }
@@ -153,6 +153,7 @@
   /* ---------- 存在這台電腦的訂單（一段一段存，中途關掉也不會白讀） ---------- */
   function idb(mode, fn) { // 存不了（隱私模式、空間不夠）就當沒有，照樣每次重讀
     return new Promise(function (ok) {
+      setTimeout(function () { ok(null); }, mode === 'readonly' ? 3000 : 10000); // 瀏覽器沒回應就當沒有，不要一直等
       try {
         var q = indexedDB.open('mk-bill', 1);
         q.onupgradeneeded = function () { q.result.createObjectStore('kv'); };
@@ -172,7 +173,7 @@
     c.v = 1; c.month = month;
     var r = await idb('readwrite', function (o) { return o.put(c, 'm' + month); });
     var ks = await idb('readonly', function (o) { return o.getAllKeys(); }); // 只留最近兩個月份
-    var old = (ks || []).filter(function (k) { return k !== 'm' + month; }).sort().slice(0, -1);
+    var old = (ks || []).filter(function (k) { return k !== 'm' + month && k[0] === 'm'; }).sort().slice(0, -1);
     if (old.length) await idb('readwrite', function (o) { old.forEach(function (k) { o.delete(k); }); });
     return r;
   }
@@ -222,24 +223,24 @@
     MISS = [];
     if (only) only.forEach(function (w) { parts.push([from, to, w]); });
     else parts = partsOf(from, to, save.month);
-    var by = {}, hot = addDays(ymd(new Date()), -7), use = save ? save.c : null, t9 = Date.now(); // 最近一週的單天天在改（早上核對），一定重讀
-    if (use) Object.keys(use.parts).forEach(function (k) { if (!parts.some(function (p) { return p[0] + '|' + p[1] === k; })) delete use.parts[k]; });
+    var by = {}, hot = addDays(ymd(new Date()), -7), use = save ? save.c : null; // 最近一週的單天天在改（早上核對），一定重讀
+    var tot = 0; if (use) use.reused = false; // reused＝有用到存的
     try {
       if (!only) { // 先問總共幾張（約 4 秒），才算得出還要多久；問不到就不顯示，不影響檢查
         status('先看總共有幾張…');
-        try { var all0 = await openUnbilled(from, to, frames, '', 20); all0.f.remove(); if (P) P.total = all0.n; } catch (e) { if (STOP) throw e; }
+        try { var all0 = await openUnbilled(from, to, frames, '', 20); all0.f.remove(); tot = all0.n; if (P) P.total = tot; } catch (e) { if (STOP) throw e; }
         progBeat();
       }
       for (var i = 0; i < parts.length; i++) {
         var p = parts[i], pk = p[0] + '|' + p[1], tag = p[2] ? '「' + p[2] + '」' : p[0].slice(5).replace('-', '/') + '～' + p[1].slice(5).replace('-', '/') + ' 到貨', m = null, zero = 0, some = false;
         var c0 = use && use.parts[pk];
         if (c0) {
-          var keepIt = save.again && t9 - c0.at < 3600000; // 剛剛讀到一半被關掉的，一小時內接著用
-          if (!keepIt && c0.n && p[1] < hot) { // 早就到貨的：只問張數，沒變就用存的
+          var keepIt = save.again && c0.at >= use.run; // 這一輪剛讀過、中途被關掉的，接著用
+          if (!keepIt && !use.all && c0.n && p[1] < hot) { // 早就到貨的：只問張數，沒變就用存的
             status('看 ' + tag + ' 的單有沒有變…');
             try { var ck = await openUnbilled(p[0], p[1], frames, '', 20); ck.f.remove(); keepIt = ck.n === c0.n; } catch (e) { if (STOP) throw e; }
           }
-          if (keepIt) { c0.list.forEach(function (o) { by[o.id] = Object.assign({}, o, { at: o.at || c0.at }); }); if (P) P.base += c0.list.length; progBeat(Object.keys(by).length); continue; }
+          if (keepIt) { c0.list.forEach(function (o) { by[o.id] = Object.assign({}, o, { at: o.at || c0.at }); }); use.reused = true; if (P) P.base += c0.list.length; progBeat(Object.keys(by).length); continue; }
         }
         status('讀取 ' + tag + '、未出帳的訂單…');
         for (var t = 0; t < 3 && !m; t++) {
@@ -261,9 +262,10 @@
         if (raws.some(function (x) { return !('billed' in x) || !('freightAmount' in x) || !('buyerId' in x) || !('purchasingDepartmentId' in x) || !x.createAt; })) throw new Error('後台改版，讀不到訂單的出帳資料，請找維護的人');
         raws = raws.map(toOrder); raws.forEach(function (o) { o.at = at1; });
         if (use) { use.parts[pk] = { at: at1, n: raws.length, list: raws.map(function (o) { return Object.assign({}, o); }) }; await saveSaved(save.month, use); }
-        raws.forEach(function (o) { by[o.id] = o; });
+        raws.forEach(function (o) { if (!by[o.id] || by[o.id].at <= o.at) by[o.id] = o; });
         progBeat(Object.keys(by).length);
       }
+      if (tot && Object.keys(by).length >= tot) ZERO = []; // 加起來等於後台的總張數：那幾天是真的沒單
       return Object.keys(by).map(function (k) { return by[k]; });
     } finally {
       frames.forEach(function (f) { f.remove(); });
@@ -274,6 +276,7 @@
   var UNSURE = 'mk-bill-unsure';
   function unsure() { var j = {}, out = {}; try { j = JSON.parse(localStorage.getItem(UNSURE)) || {}; } catch (e) {} Object.keys(j).forEach(function (k) { if (Date.now() - j[k] < 900000) out[k] = j[k]; }); return out; }
   function markUnsure(list) { var j = unsure(), n = 0; list.forEach(function (g) { if (HOLD[g.key]) { j[g.key] = Date.now(); n++; } }); if (n) try { localStorage.setItem(UNSURE, JSON.stringify(j)); } catch (e) {} }
+  function noteUnsure(k, on) { var j = unsure(); if (on) j[k] = Date.now(); else delete j[k]; try { localStorage.setItem(UNSURE, JSON.stringify(j)); } catch (e) {} } // 按生成的前一刻就記，分頁被關掉、當掉再重開也擋得住
   function halt() { if (STOP || !box.isConnected) throw new Error('已經停下來'); }
   async function openUnbilled(from, to, frames, kw, size) {
     var F = from.replace(/-/g, '/'), Z = to.replace(/-/g, '/');
@@ -410,7 +413,7 @@
     var c = null, only = $('mk-b-who').value.split(/[、，,;；\n]+/).map(function (x) { return x.trim(); }).filter(Boolean); only = only.filter(function (x, i) { return only.indexOf(x) === i; });
     if (only.some(function (x) { return norm(x).length < 2; })) { alert('「只查這幾家」每一家至少打兩個字，用、隔開'); return; }
     if (only.length > 15) { alert('「只查這幾家」一次最多 15 家；再多就清空，直接查全部'); return; }
-    if (mode) only = []; if (mode === 'saved') OPENED = Date.now();
+    if (mode) only = [];
     STOP = false; busy(true); progStart(); $('mk-b-stop').textContent = '停止'; G = []; RAW = null; HOLD = {}; LASTERR = {}; Object.keys(unsure()).forEach(function (k) { HOLD[k] = '剛剛按過生成但不確定有沒有成功。先到「一般帳單」看，沒有的話，15 分鐘後再按「開始檢查」'; }); $('mk-b-body').innerHTML = '';
     try {
       status('讀帳務系統的客戶資料…');
@@ -420,16 +423,22 @@
       if (!only.length) c = await loadSaved(month) || { parts: {} };
       if (mode === 'saved' && !(c.done && c.fr)) throw new Error('這台電腦還沒有這個月份存好的結果，請按「整個月全部檢查」');
       var fr = mode === 'saved' ? c.fr : null;
-      if (!fr) { status('讀運費群組…'); fr = await readFreightSafe(T); halt(); progBeat(); }
+      if (!fr && mode !== 'all') { var f0 = await idb('readonly', function (o) { return o.get('fr'); }); if (f0 && f0.fr && Date.now() - f0.at < 43200000) fr = f0.fr; } // 運費群組很少改，半天內用讀過的；「整個月重讀」一定重讀
+      if (!fr) { status('讀運費群組…（後台慢的時候要兩三分鐘，半天內只讀一次）'); fr = await readFreightSafe(T); halt(); progBeat(); await idb('readwrite', function (o) { return o.put({ at: Date.now(), fr: fr }, 'fr'); }); }
       var y = +month.slice(0, 4), m = +month.slice(5, 7), at = new Date(mode === 'saved' ? c.start : Date.now()), t1 = +at;
       var from = ymd(new Date(y, m - 3, 1)), to = ymd(new Date(y, m, 0)); // 往前多抓兩個月，找漏結的
       var read, seen = {};
       if (mode === 'saved') { read = savedOrders(c); ZERO = c.zero || []; MISS = []; countMonths(read); }
       else {
-        var again = !!c && !c.done && mode !== 'all';
-        if (c) { if (mode === 'all') c.parts = {}; c.done = 0; await saveSaved(month, c); }
+        // run＝這一輪從幾點開始（跑完就清掉）。中途失敗或關掉，一小時內再按會接著讀；上次完整的結果留著，還是打得開
+        var again = !!(c && c.run && t1 - c.run < 3600000 && mode !== 'all');
+        if (c) { if (!again) { c.run = t1; c.all = mode === 'all'; } await saveSaved(month, c); }
         read = await readUnbilled(from, to, only.length ? only : null, c && { month: month, c: c, again: again });
-        if (c) { countMonths(read); c.done = Date.now(); c.start = again ? Math.min.apply(null, Object.keys(c.parts).filter(function (k) { return k.split('|')[1] >= addDays(ymd(new Date()), -7); }).map(function (k) { return c.parts[k].at; }).concat(t1)) : t1; at = new Date(c.start); c.fr = fr; c.zero = ZERO; await saveSaved(month, c); }
+        if (c) {
+          countMonths(read); at = new Date(c.run); var keys = partsOf(from, to, month).map(function (p) { return p.join('|'); });
+          Object.keys(c.parts).forEach(function (k) { if (keys.indexOf(k) < 0) delete c.parts[k]; });
+          c.start = c.run; c.done = Date.now(); c.run = 0; c.fr = fr; c.zero = ZERO; await saveSaved(month, c);
+        }
       }
       read.forEach(function (o) { seen[o.buyerId + '|' + o.created] = 1; });
       var orders = read.filter(function (o) { return !/cancel/i.test(o.status); });
@@ -444,7 +453,7 @@
         var hit = {}; orders.forEach(function (o) { if (norm(o.customer).indexOf(norm(w)) >= 0) hit[o.buyerId] = o.customer; });
         if (Object.keys(hit).length > 1) Object.keys(hit).forEach(function (id) { if (!only.some(function (x) { return norm(x) === norm(hit[id]); })) many[id] = w; });
       });
-      RAW = { month: month, orders: orders, by: by, budget: budget, at: at, seen: seen, zero: ZERO, only: only.length ? only : null, many: many, lost: {}, billed: [], from: from, to: to, T: T, fr: fr, saved: mode === 'saved', t1: t1 };
+      RAW = { month: month, orders: orders, by: by, budget: budget, at: at, seen: seen, zero: ZERO, only: only.length ? only : null, many: many, lost: {}, billed: [], from: from, to: to, T: T, fr: fr, saved: mode === 'saved', reused: mode === 'saved' || !!(c && c.reused), ok: {} };
     } catch (e) { status((STOP ? '' : '發生錯誤：') + e.message); console.error(e); }
     finally { busy(false); }
     if (RAW) build();
@@ -454,16 +463,19 @@
   function ready(o, T) { o.pu = T.pickupOf(o); o.fee = T.netFee(o.freightAmt, o.derate); }
   function mates(id) { return ((RAW.T.freightJoin || []).filter(function (j) { return j.indexOf(id) >= 0; })[0] || []).filter(function (x) { return x !== id; }); } // 運費要合在一起算的別家
   function saveMine(id, mine) { var copy = mine.map(function (o) { return Object.assign({}, o); }); return patchSaved(RAW.month, function (l, a, z) { return l.filter(function (o) { return o.buyerId !== id; }).concat(copy.filter(function (o) { return o.date >= a && o.date <= z; })); }); }
-  /* 這家的單是不是存的、不是這次讀的。是的話正式生成前要再讀一次 */
-  function stale(g) { return RAW.orders.some(function (o) { return o.buyerId === g.buyerId && (RAW.saved ? !(o.at > OPENED) : o.at < RAW.t1); }); }
-  function sig(l) { return l.map(function (o) { return [o.id, o.dept, o.date, o.created, o.amount, o.freightAmt, o.derate, o.status, o.noPrice].join('|'); }).sort().join('\n'); }
+  /* 正式生成前要不要再讀一次這一家：剛重查過的半小時內不用 */
+  function stale(g) { return !!RAW.reused && !(Date.now() - (RAW.ok[g.buyerId] || 0) < 1800000); } // 只要這次有任何一段是存的，就每家都要再查（只看這家的單看不出「少了一張」）
+  function sig(o) { return [o.id, o.dept, o.date, o.created, o.amount, o.freightAmt, o.derate, o.status, o.noPrice].join('|'); }
   /* 正式生成前再讀一次這一家，跟畫面上的一模一樣才做 */
   async function recheck(g) {
     var k1 = COUNTS, k2 = ZERO, k3 = MISS, id = g.buyerId;
     try {
       var mine = (await readUnbilled(RAW.from, RAW.to, [g.name])).filter(function (o) { return o.buyerId === id && !/cancel/i.test(o.status); });
-      if (sig(mine) !== sig(RAW.orders.filter(function (o) { return o.buyerId === id; }))) throw new Error('這家的訂單跟畫面上的不一樣了（改過、加過或已經出過帳），沒有生成。請按「改好了，只重查這家」看過再做');
-      RAW.orders.forEach(function (o) { if (o.buyerId === id) o.at = Date.now(); }); // 有兩個採購單位的不用讀兩次
+      function map(l) { var m = {}; l.forEach(function (o) { if (o.buyerId === id && o.date <= g.per.to) m[o.id] = o; }); return m; } // 期間以後才到貨的不管，客人每天都可能再下單
+      var a = map(RAW.orders), b = map(mine), diff = [];
+      Object.keys(Object.assign({}, a, b)).forEach(function (k) { if (!a[k] || !b[k] || sig(a[k]) !== sig(b[k])) diff.push((b[k] || a[k]).no + (!a[k] ? ' 多出來' : !b[k] ? ' 不見了' : ' 改過')); });
+      if (diff.length) throw new Error('這家的訂單跟畫面上的不一樣了（' + diff.slice(0, 3).join('、') + (diff.length > 3 ? '…' : '') + '），沒有生成。請按「改好了，只重查這家」看過再做');
+      RAW.ok[id] = Date.now(); // 有兩個採購單位的不用讀兩次
     } finally { COUNTS = k1; ZERO = k2; MISS = k3; }
   }
   /* 在後台改好一家之後只重讀那一家，不用整個月重來。讀完這家的單整批換新，其他家不動、勾選不動 */
@@ -476,7 +488,7 @@
       status('重查 ' + g.name + '…');
       var was = RAW.orders.filter(function (o) { return o.buyerId === id; });
       var mine = (await readUnbilled(RAW.from, RAW.to, [g.name])).filter(function (o) { return o.buyerId === id; }); halt();
-      if (mine.length && !RAW.only) await saveMine(id, mine);
+      if (mine.length) { RAW.ok[id] = Date.now(); if (!RAW.only) await saveMine(id, mine); }
       if (!mine.length) { // 讀不到不要當成沒單：可能已經出過帳，也可能後台沒回
         G.forEach(function (x) { if (x.buyerId === id) HOLD[x.key] = '重查時讀不到未出帳的單，可能已經出過帳。請先到「一般帳單」看，要做請重按「開始檢查」'; });
         msg = '⚠ ' + g.name + '：重查讀不到未出帳的單，先鎖住。';
@@ -596,8 +608,8 @@
     var main = G.filter(function (g) { return g.now.length || few.indexOf(g) >= 0; });
     function n(l, k) { return l.reduce(function (s, g) { return s + g[k].length; }, 0); }
     status(month + ' 帳款：' + now.length + ' 家、' + n(now, 'now') + ' 張未出帳，共 ' + money(now.reduce(function (s, g) { return s + sum(g.now); }, 0)) + '。沒問題 ' + (now.length - bad.length) + ' 家，要先看 ' + (bad.length - no.length) + ' 家，不能從這裡出帳 ' + no.length + ' 家。' +
-      (RAW.only ? '\n只查了：' + RAW.only.join('、') + '。其他家沒有查。' + (MISS.length ? '\n⚠ 找不到 ' + MISS.map(function (x) { return '「' + x + '」'; }).join('') + ' 的未出帳訂單：名稱打錯，或已經出過帳。' : '') :
-        '\n讀到的未出帳訂單：' + (COUNTS || []).join('、') + '。哪個月是 0 或明顯太少，不要出帳，按「整個月重讀」。') + (G.some(function (g) { return g.stale; }) ? '\n📂 ' + (RAW.saved ? '這是 ' + hms(RAW.at).slice(5, 16) + ' 查的結果。要看現在的，按「更新到現在」。' : '有些單沒變，用之前讀過的。') + '正式生成前，每一家都會自動再查一次，不一樣就不會生成。' : '') + (few.length ? '\n⚠ ' + few.length + ' 家有以前漏結的單（' + n(few, 'old') + ' 張），在最下面，要一起收的自己勾。' : ''));
+      (RAW.only ? '\n只查了：' + RAW.only.join('、') + '。其他家沒有查。' + (MISS.length ? '\n⚠ 找不到 ' + MISS.map(function (x) { return '「' + x + '」'; }).join('') + ' 的未出帳訂單：可能已經出過帳，也可能名稱跟馬可不一樣。請到「一般帳單」看一下。' : '') :
+        '\n讀到的未出帳訂單：' + (COUNTS || []).join('、') + '。哪個月是 0 或明顯太少，不要出帳，按「整個月重讀」。') + (RAW.reused ? '\n📂 ' + (RAW.saved ? '這是 ' + hms(RAW.at).slice(5, 16) + ' 查的結果。要看現在的，按「更新到現在」。' : '最近一週的單是 ' + hms(RAW.at).slice(5, 16) + ' 讀的；更早的張數沒變，用之前讀過的。') + '正式生成前，每一家都會自動再查一次，不一樣就不會生成。' : '') + (few.length ? '\n⚠ ' + few.length + ' 家有以前漏結的單（' + n(few, 'old') + ' 張），在最下面，要一起收的自己勾。' : ''));
     var did = RESULTS.filter(function (x) { return x.month === month; }), odd = did.filter(function (x) { return x.note; });
     var B = 'style="font:inherit;padding:2px 10px;margin-right:6px;cursor:pointer"';
     var th = '<tr style="background:#f3f6f4;text-align:left"><th></th><th>客戶</th><th>期間（到貨日）</th><th>張數</th><th>金額</th><th>付款期限</th><th>文件</th><th>要看的地方</th><th>結果</th></tr>';
@@ -608,7 +620,7 @@
       var i = G.indexOf(g), hot = g.warn.length, err = LASTERR[g.key];
       return '<tr style="' + (g.stop ? 'background:#f1f1f1;color:#777' : hot ? 'background:#fff3f0' : '') + '"><td><input type="checkbox" class="mk-b-ck" data-i="' + i + '"' + (g.tick ? ' checked' : '') + (CAN(g) ? '' : ' disabled') + '></td>' +
         '<td>' + (g.c && g.c.first ? '⭐ ' : '') + esc(g.name) + '</td><td>' + g.per.from.slice(5) + '～' + g.per.to.slice(5) + '</td><td class="mk-b-n" data-i="' + i + '"></td><td class="mk-b-sum" data-i="' + i + '"></td><td>' + esc(g.stop ? '' : g.due) + '</td><td>' + esc(docsOf(g.c)) + '</td>' +
-        '<td style="color:#b71c1c">' + (g.now.length ? '' : '<span style="color:#555">這個月沒有單，只有以前漏結的</span><br>') + g.warn.map(esc).join('<br>') + (hot && !g.budget ? '<br>' + g.now.filter(function (o) { return o.status !== 'Sent' || !(o.amount > 0) || o.noPrice || bigFee(o); }).slice(0, 12).map(link).join(' ') : '') + g.note.map(function (x) { return '<div style="color:#555">' + esc(x) + '</div>'; }).join('') + (g.fix && g.stale ? '<div style="color:#555">這家的單是之前讀的，後台已經改過就按下面</div>' : '') + (!HOLD[g.key] && !g.budget && (g.fix || err) ? '<div><button class="mk-b-re" data-i="' + i + '" style="font:inherit;font-size:13px;padding:1px 10px;cursor:pointer">改好了，只重查這家</button></div>' : '') + '</td><td class="mk-b-r" data-i="' + i + '" style="color:#b71c1c">' + (err ? '上次：' + esc(err) : '') + '</td></tr>';
+        '<td style="color:#b71c1c">' + (g.now.length ? '' : '<span style="color:#555">這個月沒有單，只有以前漏結的</span><br>') + g.warn.map(esc).join('<br>') + (hot && !g.budget ? '<br>' + g.now.filter(function (o) { return o.status !== 'Sent' || !(o.amount > 0) || o.noPrice || bigFee(o); }).slice(0, 12).map(link).join(' ') : '') + g.note.map(function (x) { return '<div style="color:#555">' + esc(x) + '</div>'; }).join('') + (g.fix && g.now.some(function (o) { return Date.now() - o.at > 600000; }) ? '<div style="color:#555">這家的單是之前讀的，後台已經改過就按下面</div>' : '') + (!HOLD[g.key] && !g.budget && (g.fix || err) ? '<div><button class="mk-b-re" data-i="' + i + '" style="font:inherit;font-size:13px;padding:1px 10px;cursor:pointer">改好了，只重查這家</button></div>' : '') + '</td><td class="mk-b-r" data-i="' + i + '" style="color:#b71c1c">' + (err ? '上次：' + esc(err) : '') + '</td></tr>';
     }).join('') + '</table>';
     function oldRows(g) { return g.old.map(function (o) { var w = oldBad(o); return '<tr><td><input type="checkbox" class="mk-b-old" data-i="' + G.indexOf(g) + '" data-id="' + esc(o.id) + '"' + (o.tick ? ' checked' : '') + (CAN(g) && main.indexOf(g) >= 0 ? '' : ' disabled') + '></td><td>' + esc(g.name) + '</td><td>' + o.date + '</td><td>' + link(o) + '</td><td>' + money(o.amount) + '</td><td style="color:#b71c1c">' + w + '</td></tr>'; }).join(''); }
     var OT = '<table><tr style="background:#fff8e1;text-align:left"><th></th><th>客戶</th><th>到貨日</th><th>訂單</th><th>金額</th><th>要看的地方</th></tr>';
@@ -746,7 +758,7 @@
       var path0 = f.contentWindow.location.pathname;
       var AL = '[role=alert],.MuiAlert-message,.Toastify__toast', DG = '[role=dialog],[role=alertdialog]';
       var al0 = [].map.call(doc.querySelectorAll(AL), txt), dg0 = [].slice.call(doc.querySelectorAll(DG)); // 按之前就在畫面上的，不算這次的結果
-      goB.click(); f.sent = true;
+      noteUnsure(g.key, true); goB.click(); f.sent = true;
       // 按下去以後不管結果如何都不能重按：等離開這一頁，或跳出確認視窗按一次確定
       var asked = false, log = [];
       var done = await waitFor(function () {
@@ -795,7 +807,7 @@
     if (BUSY) return;
     var list = picked(); if (!list.length) return;
     var b = $('mk-b-go'), all = r1(list.reduce(function (s, g) { return s + sum(g.pick); }, 0));
-    if (!DRY && ymd(RAW.at) !== ymd(new Date())) { $('mk-b-gm').textContent = '訂單是 ' + ymd(RAW.at).slice(5) + ' 讀的，中間可能又加了單。正式生成前請先按上面的「更新到現在」。'; return; }
+    if (!DRY && ymd(RAW.at) !== ymd(new Date())) { $('mk-b-gm').textContent = '訂單是 ' + ymd(RAW.at).slice(5) + ' 讀的，中間可能又加了單。正式生成前請先按' + (RAW.only ? '最上面的「開始檢查」。' : '上面的「更新到現在」。'); return; }
     if (!ARM) {
       ARM = Date.now(); b.style.background = '#c62828'; b.textContent = DRY ? '開始演練 ' + list.length + ' 家（再按一次）' : '確定生成 ' + list.length + ' 家，共 ' + money(all) + '，寄給客戶（再按一次）';
       var w = list.filter(function (g) { return g.warn.length || g.pick.some(function (o) { return g.now.indexOf(o) < 0 && oldBad(o); }); });
@@ -824,6 +836,7 @@
             else if (f && r.bad) delete HOLD[g.key]; // 後台說失敗、「一般帳單」也沒有：可以重試
             else r.bad = false;
           }
+          if (r.bad && !r.ok) noteUnsure(g.key, false);
           if (r.ok) { okN++; fails = 0; done.push(g); put(g, !g.say, '✓ 已生成 ' + money(r.total) + (g.say ? '，但後台說：' + g.say + '，請確認信有沒有寄到' : '')); }
           else if (r.bad) throw new Error('後台說：' + r.log.join(' ').slice(0, 80));
           else { stop = g.name + ' 按了生成但沒看到結果，「一般帳單」也找不到。先停下來，過幾分鐘再到「一般帳單」看，不要直接重做。'; put(g, false, '不確定，請到後台看　' + r.log.join(' ').slice(0, 80)); }
@@ -844,7 +857,7 @@
           if (n === 0) { g.lost = true; okN--; HOLD[g.key] = '生成後在「一般帳單」找不到，請先到後台看。要重做請按「開始檢查」重讀'; put(g, false, '⚠ 「一般帳單」找不到這一張，請去看'); }
           if (g.say) g.note2 = (g.note2 ? g.note2 + '；' : '') + '後台說：' + g.say;
           if (g.lost) markUnsure([g]);
-          if (!g.lost) RESULTS.push({ month: RAW.month, name: g.name, acct: g.c.name, total: g.result.total, n: g.pick.length, from: g.per.from, to: g.per.to, due: g.due, note: g.note2 });
+          if (!g.lost) noteUnsure(g.key, false), RESULTS.push({ month: RAW.month, name: g.name, acct: g.c.name, total: g.result.total, n: g.pick.length, from: g.per.from, to: g.per.to, due: g.due, note: g.note2 });
         });
         var bad = done.filter(function (g) { return g.note2; });
         stop += (stop ? '\n' : '') + (!bl ? '⚠ 沒辦法核對「一般帳單」（' + chk.err + '），請自己到後台看這次出的 ' + done.length + ' 家。' : bad.length ? '⚠ 請到「一般帳單」看：' + bad.map(function (g) { return g.name + '（' + g.note2 + '）'; }).join('、') : '✓ ' + done.length + ' 家都在「一般帳單」核對過，張數和金額一樣。');
@@ -857,31 +870,35 @@
     window.__MK_BILL_R = list.map(function (g) { return { due: g.due, n: (g.pick || []).length, r: g.result }; });
     var rest = list.length - okN;
     status((dry ? '演練' : '生成') + '完成：成功 ' + okN + ' 家' + (rest ? '，沒完成 ' + rest + ' 家' : '') + '。' + (stop ? '\n' + stop.replace(/^\n/, '') : '') +
-      (dry ? '\n演練沒有出帳、沒有寄信。要正式做：把上面黃色的「演練」取消勾選。' : '\n按下面「繼續」會把還沒出帳的重新列出來（不用重讀訂單）。全部做完再到 馬可小幫手 →「月結文件」列印。'));
+      (dry ? '\n演練沒有出帳、沒有寄信。' + (COACH ? '' : '要正式做：把上面黃色的「演練」取消勾選。') : '\n按下面「繼續」會把還沒出帳的重新列出來（不用重讀訂單）。全部做完再到 馬可小幫手 →「月結文件」列印。'));
     b.disabled = false; b.textContent = '繼續'; b.style.background = '#1565c0'; b.onclick = build; $('mk-b-gm').textContent = '';
     if ($('mk-b-csv')) $('mk-b-csv').disabled = false;
-    if (COACH && dry) coach(3);
+    if (COACH && dry) { if (COACH.quit) { home(); return; } COACH.lines = coachLines(); b.style.display = 'none'; coach(3); }
   }
 
   /* ---------- 首頁 ---------- */
   function due(by, budget) { // 結帳日已經到、可以從這裡出帳的客人（帳務系統的名單，還沒看有沒有單）
-    var month = $('mk-b-m').value, today = ymd(new Date()), out = [], had = {};
+    var month = $('mk-b-m').value, today = ymd(new Date()), out = [], had = {}; out.skip = [];
     Object.keys(by).forEach(function (k) {
       var c = by[k], n = String(c.marcoName || c.name || '').trim(), p = periodOf(month, c.cycle);
-      if (had[norm(n)] || norm(n).length < 2 || /[、，,;；]/.test(n)) return; had[norm(n)] = 1;
-      if (c.bill === false || c.trip || c.twice || p.bad || !(num(c.payDay) > 0) || p.to >= today || budget.some(function (x) { return norm(n).indexOf(x) >= 0; })) return;
+      if (had[norm(n)]) return; had[norm(n)] = 1;
+      if (norm(n).length < 2 || /[、，,;；]/.test(n)) { out.skip.push(n + '（名稱不能用這裡查）'); return; }
+      if (c.bill === false || budget.some(function (x) { return norm(n).indexOf(x) >= 0; })) return; // 本來就不從這裡出帳
+      var why = c.trip ? '隔趟結' : c.twice ? '客戶資料有兩列' : p.bad ? '結帳週期看不懂' : !(num(c.payDay) > 0) ? '沒有結帳日' : '';
+      if (why) { out.skip.push(n + '（' + why + '）'); return; }
+      if (p.to >= today) return;
       out.push({ name: n, to: p.to });
     });
-    return out.sort(function (a, b) { return a.to < b.to ? -1 : a.to > b.to ? 1 : 0; });
+    out.sort(function (a, b) { return a.to < b.to ? -1 : a.to > b.to ? 1 : 0; }); return out;
   }
   async function home() {
     if (BUSY) return;
-    coach(0); RAW = null; G = []; var month = $('mk-b-m').value, c = await loadSaved(month), part = c && !c.done && Object.keys(c.parts).length; if (BUSY || RAW) return;
+    coach(0); RAW = null; G = []; $('mk-b-who').value = ''; var month = $('mk-b-m').value, c = await loadSaved(month), part = c && c.run && Date.now() - c.run < 3600000; if (BUSY || RAW) return;
     status('檢查只會看，不會改資料。上面黃色的「演練」有打勾，就不會寄信給客戶。');
     function card(id, t, d, on) { return '<button id="' + id + '" style="display:block;width:100%;max-width:760px;text-align:left;font:inherit;background:' + (on ? '#e8f5e9' : '#fff') + ';border:2px solid ' + (on ? '#2e7d4f' : '#c8d6cd') + ';border-radius:10px;padding:12px 16px;margin:10px 0;cursor:pointer"><b style="font-size:18px">' + t + '</b><br><span style="color:#555">' + d + '</span></button>'; }
     $('mk-b-body').innerHTML = '<h2 style="margin:12px 0 4px;font-size:20px">要做什麼？</h2>' +
       card('mk-h-co', '🎓 第一次用：帶我練習一次', '大約 5 分鐘。一步一步帶你做，不會寄信給客戶。', !c) +
-      (c && c.done ? card('mk-h-sv', '📂 打開上次查好的結果', hms(new Date(c.done)).slice(5, 16) + ' 查的，馬上打開。打開後可以按「更新到現在」。', true) : '') +
+      (c && c.done ? card('mk-h-sv', '📂 打開上次查好的結果', hms(new Date(c.start)).slice(5, 16) + ' 查的，馬上打開。打開後可以按「更新到現在」。', true) : '') +
       card('mk-h-du', '📅 做結帳日已經到的客人', '自己挑幾家，一家大約 10 秒。') +
       card('mk-h-al', part ? '📦 整個月全部檢查（接著上次的讀）' : '📦 整個月全部檢查', c && c.done ? '只補有變的，大約 2～3 分鐘。' : '第一次大約 10 分鐘，後台慢的時候要更久。可以切去做別的事，中途關掉下次會接著讀。');
     $('mk-h-co').onclick = practice; $('mk-h-du').onclick = pickDue;
@@ -893,7 +910,7 @@
     if (BUSY) return; busy(true); status('讀客戶資料…'); var l = null;
     try { l = await dueList(); } catch (e) { status('發生錯誤：' + e.message); } finally { busy(false); }
     if (!l) return;
-    status($('mk-b-m').value + ' 帳款，結帳日已經到的有 ' + l.length + ' 家。勾要做的（一次最多 15 家），按下面「查勾選的」。已經出過帳的會寫「找不到」。');
+    status($('mk-b-m').value + ' 帳款，結帳日已經到的有 ' + l.length + ' 家。勾要做的（一次最多 15 家），按下面「查勾選的」。\n查出來寫「找不到」的：可能已經出過帳，也可能名稱跟馬可不一樣，請到「一般帳單」看一下。' + (l.skip.length ? '\n沒有列在下面的 ' + l.skip.length + ' 家：' + l.skip.join('、') : ''));
     $('mk-b-body').innerHTML = (l.length ? l.map(function (x, i) { return '<label style="display:inline-block;width:280px;padding:4px 0;font-size:16px;cursor:pointer"><input type="checkbox" class="mk-d-ck" data-i="' + i + '"> ' + esc(x.name) + ' <span style="color:#888;font-size:13px">到 ' + x.to.slice(5) + '</span></label>'; }).join('') : '<p>現在還沒有結帳日到了的客人。整個月結的，要等這個月最後一天過了才會出現。</p>') +
       '<div style="padding:12px 0"><button id="mk-d-go" style="font:inherit;font-size:16px;font-weight:700;padding:8px 18px;border:0;border-radius:8px;background:#2e7d4f;color:#fff;cursor:pointer">查勾選的</button></div>';
     $('mk-d-go').onclick = function () {
@@ -911,13 +928,15 @@
     var S = 'style="font:inherit;font-weight:700;padding:5px 16px;margin:6px 8px 0 0;border:0;border-radius:6px;background:#2e7d4f;color:#fff;cursor:pointer"', Q = 'style="font:inherit;padding:5px 12px;margin:6px 8px 0 0;cursor:pointer"';
     var T = {
       1: '<b>第 1 步／共 4 步：系統幫你找客人</b><br>以前：自己進後台，一家一家選客人、選日期。<br>現在：系統自己找結帳日到了的客人，把單子抓出來檢查。<b>等大約一分鐘，不用按。</b>',
-      2: '<b>第 2 步／共 4 步：看表格，跟你以前的算法比</b><br>白色＝檢查過沒問題，已經先打勾。紅色＝有地方要你看，右邊會寫是什麼；點藍色的號碼可以打開那張單。<br><b>挑一家，用你以前的方法算：張數和金額一樣嗎？</b><br><button id="mk-c-y" ' + S + '>一樣</button><button id="mk-c-n" ' + Q + '>不一樣</button>',
+      2: '<b>第 2 步／共 4 步：看表格，跟你以前的算法比</b><br>白色＝檢查過沒問題，已經先打勾。紅色＝有地方要你看，右邊會寫是什麼；點藍色的號碼可以打開那張單。<br><b>挑一家，用你以前的方法算：張數和金額一樣嗎？</b>（差 0.1 是四捨五入，算一樣）<br><button id="mk-c-y" ' + S + '>一樣</button><button id="mk-c-n" ' + Q + '>不一樣</button>',
       3: '<b>第 4 步／共 4 步：完成了，剛剛沒有寄信給客人</b><br>表格最右邊「✓ 演練通過」＝系統填的金額跟後台算的一樣。寫「✗」的，也請告訴老闆。<br>正式做的時候步驟一樣，只差最後才真的寄給客人。<br>哪裡看不懂、跟以前不一樣，寫在這裡：<br><textarea id="mk-c-t" style="font:inherit;width:100%;max-width:760px;height:56px"></textarea><br><button id="mk-c-cp" ' + S + '>複製結果，貼到 LINE 給老闆</button><button id="mk-c-x" ' + Q + '>結束練習</button>',
       4: '<b>第 3 步／共 4 步：讓系統做給你看</b><br>以前：選客人、選起迄日期、一張一張勾、對金額、填付款期限。<br>現在：<b>按最下面的黃色按鈕，再按一次確認。</b>系統會自己做這些，做到「生成」前一步就停，不會寄信。<br><span style="font-size:14px">按鈕按不下去＝沒有客人打勾，在表格左邊勾一家。紅色的也可以勾來練習。</span>',
+      6: '<b>沒有讀到資料</b><br>原因寫在下面。可以再試一次，還是不行就拍照傳給老闆。<br><button id="mk-c-re" ' + S + '>再試一次</button>',
       5: '<b>找不到可以練習的客人</b><br>結帳日到了的客人現在都沒有還沒出帳的單。可以按「回首頁」→「整個月全部檢查」看看。'
     };
     e.innerHTML = T[step] + (step === 3 ? '' : '<button id="mk-c-x" ' + Q + '>不練了</button>');
-    $('mk-c-x').onclick = function () { if (BUSY) { STOP = true; return; } home(); };
+    $('mk-c-x').onclick = function () { if (BUSY) { COACH.quit = STOP = true; this.textContent = '收到，停下來中…'; return; } home(); };
+    if (step === 6) $('mk-c-re').onclick = practice;
     if (step === 2) {
       $('mk-c-y').onclick = function () { COACH.same = '一樣'; coach(4); };
       $('mk-c-n').onclick = function () { var t = prompt('哪一家不一樣？你算的是幾張、多少錢？'); if (t == null) return; COACH.same = '不一樣：' + (t.trim() || '沒寫'); coach(4); };
@@ -927,28 +946,35 @@
       if (ok) this.textContent = '✓ 已複製，去 LINE 貼上'; else prompt('按 Ctrl+C 複製：', t);
     };
   }
-  function coachText(say) {
-    var L = G.filter(function (g) { return g.now.length || g.result; });
-    return ['【月結小幫手練習】' + $('mk-b-m').value + ' 帳款'].concat(L.map(function (g) {
+  function coachLines() {
+    return G.filter(function (g) { return g.now.length || g.result; }).map(function (g) {
       var r = g.result, l = r && g.pick || g.now;
       return g.name + '：' + l.length + ' 張 ' + money(sum(l)) + (r ? r.ok ? '，演練通過' : '，沒通過：' + (r.error || '') : '，沒有演練') + (g.warn.length ? '（紅字：' + g.warn.join('；') + '）' : '');
-    }), ['跟以前的算法比：' + COACH.same, '看不懂或不一樣的地方：' + (String(say || '').trim() || '沒有')]).join('\n');
+    });
+  }
+  function coachText(say) {
+    return ['【月結小幫手練習】' + $('mk-b-m').value + ' 帳款'].concat(COACH.lines || coachLines(), ['跟以前的算法比：' + COACH.same, '看不懂或不一樣的地方：' + (String(say || '').trim() || '沒有')]).join('\n');
   }
   async function practice() {
     if (BUSY) return;
     COACH = { step: 1, same: '沒回答' }; DRY = true; $('mk-b-dry').checked = true; $('mk-b-dl').style.background = '#ffeb3b'; coach(1); $('mk-b-body').innerHTML = '';
     var l = null, me = COACH; busy(true); status('讀客戶資料…');
     try { l = await dueList(); } catch (e) { status('發生錯誤：' + e.message); } finally { busy(false); }
-    if (!l) return;
-    for (var i = 0; i < l.length && i < 12 && COACH === me; i += 3) { // 一次找三家，最好有一家是沒問題的；找了三輪都是紅字，就用紅字的練
+    if (me.quit) { home(); return; }
+    if (!l) { coach(6); return; }
+    for (var i = 0; i < l.length && i < 12; i += 3) { // 一次找三家，最好有一家是沒問題的；找了三輪都是紅字，就用紅字的練
       $('mk-b-who').value = l.slice(i, i + 3).map(function (x) { return x.name; }).join('、');
-      await run(); if (!RAW) return; // 停下來或出錯，畫面上有寫
-      if (G.some(easy) || (i >= 6 || i + 3 >= l.length) && G.some(function (g) { return g.now.length && !g.stop; })) { if (COACH === me) coach(2); return; }
+      await run(); if (me.quit) { home(); return; }
+      if (!RAW) { coach(6); return; } // 出錯，畫面上有寫
+      if (G.some(easy) || (i >= 6 || i + 3 >= l.length) && G.some(function (g) { return g.now.length && !g.stop; })) { coach(2); return; }
     }
-    if (COACH === me) coach(5);
+    coach(5);
   }
-  $('mk-b-home').onclick = home; $('mk-b-m').onchange = home;
+  $('mk-b-home').onclick = home; $('mk-b-m').onchange = function () {
+    if (RAW && !confirm('換月份會關掉現在這張表，要換嗎？')) { this.value = RAW.month; return; }
+    home();
+  };
 
   home();
-  window.__MK_BILL = { home: home, practice: practice, coach: coach, coachText: coachText, due: due, partsOf: partsOf, loadSaved: loadSaved, saveSaved: saveSaved, savedOrders: savedOrders, stale: stale, recheck: recheck, run: run, reread: reread, progText: progText, raw: function () { return RAW; }, unsure: unsure, build: build, csvRows: csvRows, outcome: outcome, recentBills: recentBills, toOrder: toOrder,  go: go, groups: function () { return G; }, periodOf: periodOf, dueOf: dueOf, norm: norm };
+  window.__MK_BILL = { home: home, practice: practice, coach: coach, coachText: coachText, due: due, partsOf: partsOf, loadSaved: loadSaved, saveSaved: saveSaved, savedOrders: savedOrders, stale: stale, recheck: recheck, run: run, reread: reread, progText: progText, raw: function () { return RAW; }, unsure: unsure, noteUnsure: noteUnsure, build: build, csvRows: csvRows, outcome: outcome, recentBills: recentBills, toOrder: toOrder,  go: go, groups: function () { return G; }, periodOf: periodOf, dueOf: dueOf, norm: norm };
 })();
