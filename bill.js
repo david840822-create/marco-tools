@@ -918,7 +918,7 @@
       card('mk-h-co', '🎓 第一次用：帶我練習一次', '大約 5 分鐘。一步一步帶你做，不會寄信給客戶。', !c) +
       (c && c.done ? card('mk-h-sv', '📂 打開上次查好的結果', hms(new Date(c.start)).slice(5, 16) + ' 查的，馬上打開。打開後可以按「更新到現在」。', true) : '') +
       card('mk-h-du', '📅 做結帳日已經到的客人', '自己挑幾家，一家大約 10 秒。') +
-      card('mk-h-al', part ? '📦 整個月全部檢查（接著上次的讀）' : '📦 整個月全部檢查', c && c.done ? '只補有變的，大約 2～3 分鐘。' : '第一次大約 10 分鐘，後台慢的時候要更久。可以切去做別的事，中途關掉下次會接著讀。');
+      card('mk-h-al', part ? '📦 整個月全部檢查（接著上次的讀）' : '📦 整個月全部檢查', c && c.done ? '只補有變的，大約 3～5 分鐘。' : '第一次大約 10 分鐘，後台慢的時候要更久。可以切去做別的事，中途關掉下次會接著讀。');
     $('mk-h-co').onclick = practice; $('mk-h-du').onclick = pickDue;
     $('mk-h-al').onclick = function () { $('mk-b-who').value = ''; run(); };
     if ($('mk-h-sv')) $('mk-h-sv').onclick = function () { $('mk-b-who').value = ''; run('saved'); };
