@@ -512,25 +512,45 @@ function TL_remind() {
   try { TL_routeNow(); } catch (x) { console.error(x); }   // 還沒指派的先指派
   try { TL_sortErrNow(); } catch (x) { console.error(x); } // 再照日期排好；排不了照樣寄
   var now = new Date(), qualitySent = false;
-  if (Number(Utilities.formatDate(now, TL.TZ, 'H')) >= 12) { TL_afternoon_(now); return; }
+  var pm = Number(Utilities.formatDate(now, TL.TZ, 'H')) >= 12;
+  var lock = TL_dayLock_();
+  try {
+    try { TL_readReplies_(now); } catch (x) { console.error('讀會計回信沒成功：' + x); }
+    if (pm) TL_afternoon_(now);
+  } finally { if (lock) lock.releaseLock(); }
+  if (pm) return;
   try { qualitySent = TL_sendQuality_(false, now); } catch (x) { console.error(x); }
   TL_sendReminder_(false, now, qualitySent);
 }
 
-/* 下午的檢查。每天的情形記在指令碼屬性 TL_DAYLOG：{日期: {asked: 問過會計幾次, at: 幾點看到有登記, done: 當天結束了}} */
+// 下午檢查和讀回信不要同時跑（跟寫表格的鎖分開）
+function TL_dayLock_() {
+  var lock = LockService.getUserLock();
+  if (lock.tryLock(60000)) return lock;
+  console.warn('另一個檢查還在跑');
+  return null;
+}
+
+function TL_dayLog_() {
+  try { return JSON.parse(PropertiesService.getScriptProperties().getProperty('TL_DAYLOG') || '{}'); } catch (x) { console.error(x); return {}; }
+}
+
+function TL_saveDayLog_(log) {
+  Object.keys(log).sort().slice(0, -14).forEach(function (k) { delete log[k]; });
+  PropertiesService.getScriptProperties().setProperty('TL_DAYLOG', JSON.stringify(log));
+}
+
+/* 下午的檢查。每天的情形記在指令碼屬性 TL_DAYLOG：{日期: {asked: 問過會計幾次, at: 幾點看到有登記, none: 幾點回信說沒有, done: 當天結束了}} */
 function TL_afternoon_(now) {
-  var props = PropertiesService.getScriptProperties();
   var key = Utilities.formatDate(now, TL.TZ, 'yyyy/MM/dd'), hm = Utilities.formatDate(now, TL.TZ, 'HH:mm');
-  var log = {};
-  try { log = JSON.parse(props.getProperty('TL_DAYLOG') || '{}'); } catch (x) { console.error(x); }
-  var d = log[key] || { asked: 0 };
+  var log = TL_dayLog_(), d = log[key] || { asked: 0 };
   if (d.done) { console.log('今天已經寄過，不用再查'); return; }
   var ss = SpreadsheetApp.openById(TL.SS_ID);
   var count = TL_rows_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length).filter(function (v) {
     return v[TL_E.WHAT] !== '' && TL_dayKey_(v[TL_E.DATE]) === key;
   }).length;
   var plan = TL_afternoonPlan_(count, Utilities.formatDate(now, TL.TZ, 'u'), hm);
-  if (plan.ask) {
+  if (plan.ask && !d.none) {
     d.asked++;
     try { TL_askClerk_(ss, now, d.asked, plan.send); } catch (x) { console.error('問會計的信沒寄成功：' + x); }
   }
@@ -540,8 +560,7 @@ function TL_afternoon_(now) {
     if (count) d.at = hm;
   }
   log[key] = d;
-  Object.keys(log).sort().slice(0, -14).forEach(function (k) { delete log[k]; });
-  props.setProperty('TL_DAYLOG', JSON.stringify(log));
+  TL_saveDayLog_(log);
   if (plan.week) {
     try { TL_sendWeekLog_(log, now); } catch (x) { console.error('這週登記情況沒寄成功：' + x); }
   }
@@ -555,14 +574,147 @@ function TL_afternoonPlan_(count, weekday, hm) {
   return { ask: count === 0 && !off, send: send, week: send && weekday === '6' };
 }
 
+/* ---------- 讀會計的回信（2026-12-25 擁有者要求） ----------
+ * 只看會計寄來、主旨是「今天真的沒有疏失嗎？」的回信（問的那封的回覆），每 15 分鐘看一次（16～22 點），早上 8 點寄信前再看一次。
+ * 回「沒有」→ 記下來，當天不再問。回疏失（一行一件）→ 補進疏失表，再寄給負責的人。「等等再登記」這種不算。 */
+function TL_replyTick() {
+  var now = new Date(), h = Number(Utilities.formatDate(now, TL.TZ, 'H'));
+  if (h < 16 || h >= 22) return;
+  var lock = TL_dayLock_();
+  if (!lock) return; // 下次再看
+  try { if (TL_readReplies_(now)) TL_afternoon_(now); } finally { lock.releaseLock(); }
+}
+
+// 回傳 true＝補了今天的疏失、今天的提醒信還沒寄（請呼叫的人接著寄）
+function TL_readReplies_(now) {
+  var ss = SpreadsheetApp.openById(TL.SS_ID), people = TL_people_(ss);
+  var clerks = TL_mailsOf_(people, TL_deptOwners_(ss)['會計']).map(function (m) { return m.toLowerCase(); });
+  if (!clerks.length) return false;
+  var props = PropertiesService.getScriptProperties(), seen = [];
+  try { seen = JSON.parse(props.getProperty('TL_REPLY_SEEN') || '[]'); } catch (x) { console.error(x); }
+  var today = Utilities.formatDate(now, TL.TZ, 'yyyy/MM/dd'), needSend = false, msgs = [];
+  GmailApp.search('newer_than:3d {' + clerks.map(function (m) { return 'from:' + m; }).join(' ') + '}', 0, 30).forEach(function (t) {
+    t.getMessages().forEach(function (m) {
+      var from = (String(m.getFrom()).match(/[^\s<>"]+@[^\s<>"]+/) || [''])[0].toLowerCase();
+      if (clerks.indexOf(from) < 0 || String(m.getSubject()).indexOf('今天真的沒有疏失嗎') < 0) return;
+      if (seen.indexOf(m.getId()) < 0) msgs.push(m);
+    });
+  });
+  msgs.sort(function (a, b) { return a.getDate() - b.getDate(); }).forEach(function (m) {
+    var r = TL_parseReply_(m.getPlainBody()), key = TL_replyDay_(m.getSubject(), m.getDate());
+    var hm = Utilities.formatDate(m.getDate(), TL.TZ, 'HH:mm'), rows = [];
+    if (r.items.length) rows = TL_addReplyRows_(ss, key, r.items);
+    seen.push(m.getId());
+    props.setProperty('TL_REPLY_SEEN', JSON.stringify(seen.slice(-60)));
+    var log = TL_dayLog_(), d = log[key] || { asked: 0 };
+    if (r.items.length) { delete d.none; if (d.done && !d.at) d.at = hm; }
+    else if (r.none) d.none = hm;
+    log[key] = d;
+    TL_saveDayLog_(log);
+    console.log('會計回信 ' + key + '：' + (r.items.length ? '補登 ' + rows.length + ' 件' : r.none ? '確認沒有疏失' : '看不出有沒有，先不處理'));
+    if (!rows.length) return;
+    if (key === today && !d.done) needSend = true;
+    else TL_sendAdded_(ss, key, rows);
+  });
+  return needSend;
+}
+
+// 主旨裡的「12/25」是哪一天（跨年的話算去年）
+function TL_replyDay_(subject, sent) {
+  var m = String(subject).match(/(\d{1,2})\/(\d{1,2})/), day = Utilities.formatDate(sent, TL.TZ, 'yyyy/MM/dd');
+  if (!m) return day;
+  var md = '/' + ('0' + m[1]).slice(-2) + '/' + ('0' + m[2]).slice(-2), k = day.slice(0, 4) + md;
+  return k > day ? (Number(day.slice(0, 4)) - 1) + md : k;
+}
+
+// 回信內容 → {none: 說沒有, items: [一行一件]}
+function TL_parseReply_(body) {
+  var out = { none: false, items: [] }, lines = String(body || '').split(/\r?\n/);
+  for (var i = 0; i < lines.length; i++) {
+    var x = lines[i].trim();
+    // 引用的原信、簽名檔以下都不看
+    if (/^>|<[^<>\s]+@[^<>\s]+>|寫道[:：]?$|wrote:$|^-{2,}|^_{5,}|^(寄件者|寄件人|From)[:：]/i.test(x)) break;
+    x = x.replace(/^(\d{1,2}[.、)）](?!\d)|[・•●*\-])\s*/, '').trim();
+    if (!x || /^(從|透過)?我的.{0,12}(傳送|寄出)|^Sent from|^取得.*Outlook/i.test(x)) continue;
+    var y = x.replace(/[\s。.!！~～，,]/g, '');
+    if (/^(老闆|小老闆)?(您好|你好|哈囉|嗨|謝謝|感謝|收到|好|好的|OK|了解|知道了|辛苦了|不好意思|抱歉)*$/i.test(y)) continue;
+    if (/^(對|是|是的|嗯|確認|確定|好的?)?(今天|今日)?(目前)?(真的|確定)?(都|是)?(沒有|沒|無)(任何)?(疏失|錯誤|問題|紀錄|記錄)?(喔|哦|唷|了|謝謝)*$/.test(y)) { out.none = true; continue; }
+    if (/等等|等一下|等下|稍後|晚點|待會|馬上|還沒(登|弄|打|key|處理|整理)|(已|已經|剛剛?)(登記|補上|補登|打|key|填)|再(登記|補|弄|打|填)/i.test(y) && y.length <= 25) continue;
+    if (/[:：]$/.test(x) || /^(補充)?(以下|如下|漏了|漏掉的?|有漏|有疏失|有)$/.test(y)) continue;
+    if (y.length < 4) continue;
+    out.items.push(x);
+  }
+  if (out.items.length) out.none = false;
+  return out;
+}
+
+// 「中山醫院，少送高麗菜 2 顆」→ 客戶、內容。客戶名單對得到（剛好一家）才拆，不然整行放內容
+function TL_splitReply_(line, names) {
+  var m = line.match(/^([^，,：:\s]{2,})[，,：:\s]+(.{2,})$/);
+  if (!m) return { customer: '', what: line };
+  var hit = names.indexOf(m[1]) >= 0 ? [m[1]] : names.filter(function (n) { return n.indexOf(m[1]) >= 0; });
+  return hit.length === 1 ? { customer: hit[0], what: m[2].trim() } : { customer: '', what: line };
+}
+
+function TL_guessType_(what) {
+  var t = [[/少送|漏送|沒送到/, '漏送、少送'], [/送錯(客戶|店|家)/, '送錯客戶'], [/(晚|遲)到|延遲/, '延遲送達'],
+    [/未採購|沒採購|漏採購|少採購|缺貨/, '採購問題（缺貨、叫錯貨）'], [/品質|黑心|過熟|有蟲|腐爛|發霉|壓傷/, TL.QUALITY],
+    [/秤重|重量/, '秤重錯'], [/價格|報價|單價/, '價格、報價錯'], [/抄單|打錯|單子|貨單/, '單據或系統登打錯'], [/送成|誤出|拿錯/, '品項錯']];
+  for (var i = 0; i < t.length; i++) if (t[i][0].test(what)) return t[i][1];
+  return '';
+}
+
+// 補進疏失表（同一天已經有同樣內容的不重複加）。回傳加進去的列（欄位值）
+function TL_addReplyRows_(ss, key, items) {
+  var sh = ss.getSheetByName(TL.ERR), n = TL_ERR_COLS.length, added = [], lock = LockService.getScriptLock();
+  var names = TL_apiInfo_(ss).customers.map(function (c) { return c.name; });
+  var flat = function (x) { return String(x).replace(/[\s，,。.：:、]/g, ''); };
+  if (!lock.tryLock(30000)) throw new Error('試算表忙碌中，下次再補');
+  try {
+    var have = TL_rows_(sh, n).filter(function (v) { return v[TL_E.WHAT] !== '' && TL_dayKey_(v[TL_E.DATE]) === key; })
+      .map(function (v) { return flat(v[TL_E.CUST]) + '|' + flat(v[TL_E.WHAT]); });
+    items.slice(0, 30).forEach(function (line) {
+      var p = TL_splitReply_(line, names), k = flat(p.customer) + '|' + flat(p.what);
+      if (have.indexOf(k) >= 0) return;
+      have.push(k);
+      var r = TL_apiAdd_(ss, { table: '疏失', date: key, customer: p.customer, what: p.what, type: TL_guessType_(p.what) });
+      if (!r.ok) { console.error('回信有一件沒補進去：' + r.error); return; }
+      added.push(sh.getRange(r.row, 1, 1, n).getValues()[0]);
+    });
+    if (added.length) TL_sortErr_(sh, false);
+  } finally { lock.releaseLock(); }
+  return added;
+}
+
+// 當天的提醒信已經寄過才補登的：只寄新增的那幾件給負責的人，擁有者收全部
+function TL_sendAdded_(ss, key, rows) {
+  var people = TL_people_(ss), me = Session.getEffectiveUser().getEmail(), by = {};
+  by[me] = rows;
+  rows.forEach(function (v) {
+    TL_mailsOf_(people, v[TL_E.WHO]).forEach(function (m) {
+      if (m.toLowerCase() !== me.toLowerCase()) (by[m] = by[m] || []).push(v);
+    });
+  });
+  var md = Number(key.slice(5, 7)) + '/' + Number(key.slice(8));
+  Object.keys(by).forEach(function (to) {
+    var b = TL_mailBody_([{ title: '🟡 會計回信補登的疏失：' + by[to].length + ' 件', groups: TL_groupErr_(by[to]) },
+      { title: '怎麼處理', items: ['處理完：到表格寫「改善做法」，「處理階段」選「結案」。',
+        '不是你的：「處理階段」選「不是我的」，到最右邊填原因、應該給哪個部門，系統會轉過去。'] }],
+      TL_errLink_(ss), { title: '📋 補登的疏失', sub: md + '｜' + by[to].length + ' 件', now: new Date() });
+    try {
+      MailApp.sendEmail({ to: to, subject: '【記錄表提醒】' + md + ' 補登的疏失 ' + by[to].length + ' 件', body: b.text, htmlBody: b.html, name: '記錄表提醒' });
+    } catch (x) { console.error('補登的信有一封沒寄成功：' + x); }
+  });
+}
+
 function TL_askClerk_(ss, now, times, last) {
   var to = TL_mailsOf_(TL_people_(ss), TL_deptOwners_(ss)['會計']);
   if (!to.length) { console.warn('會計沒有信箱可以寄'); return; }
   var md = Utilities.formatDate(now, TL.TZ, 'M/d');
   var b = TL_mailBody_([
     { title: '⚠️ 今天 ' + md + ' 到現在一筆疏失都沒有登記，請確認', items: [
-      '有疏失：請現在登記到疏失記錄表格（或用記錄小幫手），登記好系統就會寄給負責的人。',
-      '真的沒有：請直接回覆這封信，寫「今天沒有疏失」。'] },
+      '有疏失：登記到疏失記錄表格（或用記錄小幫手），或直接回覆這封信，一行寫一件，例如「中山醫院，少送高麗菜 2 顆」。系統會寄給負責的人。',
+      '真的沒有：回覆這封信，寫「今天沒有疏失」，今天就不會再問。'] },
     { title: last ? '這是今天最後一次提醒' : '接下來', items: [
       last ? '已經通知老闆今天沒有登記。' : '下一個整點還沒有登記，會再提醒一次（最晚到 18:00）。'] }
   ], TL_errLink_(ss), { title: '📋 今天真的沒有疏失嗎？', sub: md + '｜第 ' + times + ' 次提醒', now: now });
@@ -576,8 +728,8 @@ function TL_weekLines_(log, now) {
   for (var i = 5; i >= 0; i--) {
     var t = new Date(now.getTime() - i * 24 * 3600 * 1000), k = Utilities.formatDate(t, TL.TZ, 'yyyy/MM/dd'), d = log[k];
     var head = Utilities.formatDate(t, TL.TZ, 'M/d') + '（週' + '一二三四五六日'.charAt(Number(Utilities.formatDate(t, TL.TZ, 'u')) - 1) + '）：';
-    if (d && d.done && !d.at) missed++;
-    out.push(head + (!d ? '沒有檢查紀錄' : d.at ? '🟢 ' + d.at + ' 檢查時已登記' : '🔴 到最後一次檢查都沒有登記') + (d && d.asked ? '，提醒會計 ' + d.asked + ' 次' : ''));
+    if (d && d.done && !d.at && !d.none) missed++;
+    out.push(head + (!d ? '沒有檢查紀錄' : d.at ? '🟢 ' + d.at + ' 已登記' : d.none ? '⚪ ' + d.none + ' 會計回信確認沒有疏失' : '🔴 到最後一次檢查都沒有登記') + (d && d.asked ? '，提醒會計 ' + d.asked + ' 次' : ''));
   }
   return { lines: out, missed: missed };
 }
@@ -610,7 +762,7 @@ function TL_sendReminder_(testOnlyMe, now, qualitySent) {
     errRows: TL_rowsR_(ss.getSheetByName(TL.ERR), TL_ERR_COLS.length), photoOf: TL_photoGetter_(ss.getSheetByName(TL.ERR)),
     csRows: TL_rows_(ss.getSheetByName(TL.CS), TL_CS_COLS.length),
     people: TL_people_(ss), owners: TL_deptOwners_(ss), me: me, now: now || new Date(), link: TL_errLink_(ss),
-    qualitySent: !!qualitySent, test: !!testOnlyMe
+    qualitySent: !!qualitySent, test: !!testOnlyMe, dayLog: TL_dayLog_()
   });
   if (testOnlyMe) mails = mails.filter(function (m) { return m.to === me; });
   mails.forEach(function (m) {
@@ -639,7 +791,8 @@ function TL_buildReminders_(o) {
     else if (v[TL_E.WHO] === '') unassigned.push(v);
     else open.push(v);
   });
-  var noErrDay = dayCount === 0 && !isSunday;
+  var confirmed = dayCount === 0 && ((o.dayLog || {})[checkKey] || {}).none; // 會計回信說那天真的沒有
+  var noErrDay = dayCount === 0 && !isSunday && !confirmed;
   var csOpen = o.csRows.filter(function (v) {
     return v[5] !== '' && v[7] === '' && !TL_isClosed_(TL.CS, v);
   });
@@ -673,6 +826,10 @@ function TL_buildReminders_(o) {
         '疏失每天都會有（只有週日休息不算）。請負責登記的人確認：是真的沒有疏失，還是還沒 key in？',
         '還沒登記的，請馬上用記錄小幫手或直接填進疏失記錄表格。'] });
       subj.push('⚠️ ' + (isToday ? '今天' : '昨天 ' + Utilities.formatDate(checkDay, TL.TZ, 'M/d') + ' ') + '沒有疏失紀錄（是真的沒有，還是還沒 key in？）');
+    }
+    if (confirmed && isMe) {
+      sections.push({ title: '⚪ ' + checkWhen + '：會計 ' + confirmed + ' 回信確認沒有疏失', items: ['不用處理。'] });
+      subj.push('會計確認' + (isToday ? '今天' : '昨天') + '沒有疏失');
     }
     if (myUn.length) {
       sections.push({ title: '🔴 還沒指派：' + myUn.length + ' 件（看不出是哪個部門的，請到表格選「責任部門」，系統就會指派）', groups: TL_groupErr_(myUn) });
@@ -1689,7 +1846,7 @@ function TL_setupWeek_(ss) {
 function TL_setupTriggers_(ss) {
   ScriptApp.getProjectTriggers().forEach(function (t) {
     var f = t.getHandlerFunction();
-    if (f === 'TL_onEdit' || f === 'TL_remind' || f === 'TL_syncCustomers') ScriptApp.deleteTrigger(t);
+    if (f === 'TL_onEdit' || f === 'TL_remind' || f === 'TL_replyTick' || f === 'TL_syncCustomers') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('TL_syncCustomers').timeBased().everyHours(1).create();
   ScriptApp.newTrigger('TL_onEdit').forSpreadsheet(ss).onEdit().create();
@@ -1703,18 +1860,20 @@ function TL_makeRemindTriggers_() {
   [8, 16, 17, 18].forEach(function (h) {
     ScriptApp.newTrigger('TL_remind').timeBased().atHour(h).nearMinute(0).everyDays(1).inTimezone(TL.TZ).create();
   });
+  ScriptApp.newTrigger('TL_replyTick').timeBased().everyMinutes(15).create(); // 讀會計回信
 }
 
 // 在編輯器手動執行：只重建提醒信排程＋更新人員名單 C1 的說明（不動其他設定、不寄信）
 function TL_resetReminderTriggers() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
-    if (t.getHandlerFunction() === 'TL_remind') ScriptApp.deleteTrigger(t);
+    if (/^TL_(remind|replyTick)$/.test(t.getHandlerFunction())) ScriptApp.deleteTrigger(t);
   });
   TL_makeRemindTriggers_();
   var sh = SpreadsheetApp.openById(TL.SS_ID).getSheetByName(TL.PEOPLE);
   if (sh) sh.getRange('C1').setNote(TL_REMIND_NOTE);
   var n = ScriptApp.getProjectTriggers().filter(function (t) { return t.getHandlerFunction() === 'TL_remind'; }).length;
-  Logger.log('提醒信排程已重建：08:00、16:00、17:00、18:00（共 ' + n + ' 個）');
+  GmailApp.search('subject:今天真的沒有疏失嗎', 0, 1); // 確認看得到信箱（沒授權會在這裡停）
+  Logger.log('提醒信排程已重建：08:00、16:00、17:00、18:00（共 ' + n + ' 個）；讀會計回信每 15 分鐘一次');
 }
 
 /* ================= 記錄小幫手（ChatGPT 自訂 GPT）收件口 =================
