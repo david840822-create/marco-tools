@@ -136,7 +136,7 @@
   async function wake() { try { if (BUSY && navigator.wakeLock && document.visibilityState === 'visible') WAKE = await navigator.wakeLock.request('screen'); } catch (e) {} }
   function busy(on) {
     BUSY = on; window.__MK_BILL_BUSY = on;
-    if (on) { window.addEventListener('beforeunload', leave); wake(); } else { window.removeEventListener('beforeunload', leave); try { if (WAKE) WAKE.release(); } catch (e) {} WAKE = null; document.title = TITLE; }
+    if (on) { window.addEventListener('beforeunload', leave); wake(); } else { window.removeEventListener('beforeunload', leave); try { if (WAKE) WAKE.release(); } catch (e) {} WAKE = null; document.title = document.hidden ? '✓ 月結帳單跑完了' : TITLE; }
     ['mk-b-run', 'mk-b-m', 'mk-b-who', 'mk-b-home'].forEach(function (k) { $(k).disabled = on || !!COACH; }); if (!on) progEnd(); $('mk-b-dry').disabled = on || LOCK || !!COACH; $('mk-b-stop').style.display = on ? '' : 'none';
   }
   $('mk-b-stop').onclick = function () { STOP = true; this.textContent = '收到，停下來中…'; };
@@ -606,12 +606,12 @@
     });
     render(month);
   }
-  // 切到別的分頁會變得很慢：分頁標題提醒，回來就還原
+  // 切到別的分頁時，用分頁標題告訴她還在跑還是跑完了；回來就還原
   var TITLE = document.title;
   document.addEventListener('visibilitychange', function () {
     if (!box.isConnected) return;
     if (!document.hidden) wake();
-    document.title = document.hidden && BUSY ? '⚠ 月結帳單還在跑，請切回來' : TITLE;
+    document.title = document.hidden && BUSY ? '⏳ 月結帳單還在跑' : TITLE;
   });
 
   function sum(l) { return r1(l.reduce(function (s, o) { return s + o.amount; }, 0)); }
