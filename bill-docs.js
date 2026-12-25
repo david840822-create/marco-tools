@@ -1,5 +1,5 @@
 /* 馬可小幫手：月結文件（GitHub 上的 bill-docs.js）
- * 帳單生成之後用：一次印好每一家的 帳單＋明細＋收據（A4，同一家連在一起）、A5 正本、信封，並產生給客人的明細 Excel。
+ * 帳單生成之後用：一次印好每一家的 帳單＋明細＋收據（A4，同一家連在一起）、A5 正本、信封，並產生給客人的電子檔（一個 Excel，裡面有帳單和明細）。
  *   1. 讀「帳單管理 → 一般帳單」這個月出的帳單。
  *   2. 帳務系統「客戶資料」的勾選欄決定每家要哪些文件（價格網路程式 ?action=billing），畫面上可以臨時改，不會寫回去。
  *   3. 用帳單的客戶＋下單期間抓訂單；張數、金額跟帳單一樣才會印，不一樣就到帳單內頁照訂單 ID 重對，還是不一樣就不印。
@@ -153,11 +153,15 @@
       } finally { f.remove(); }
     });
   }
-  async function billOrderIds(b) { // 帳單內頁列出的訂單 ID，最準但慢，只有對不起來才用
+  async function billOrderIds(b) { // 帳單內頁列出的訂單 ID，最準但慢，只有對不起來才用；後台慢的時候會只讀到第一頁，少了就再讀一次
+    var r = await billOrderIds1(b); return r.length < b.orderCount ? billOrderIds1(b) : r;
+  }
+  async function billOrderIds1(b) {
     var f = openFrame('/bill/detail/' + b.id);
     function rd(doc) { return fiber(doc, function (p) { return Array.isArray(p.data) && p.data[0] && p.data[0].orderNumAlias ? p.data : null; }); }
     try {
       if (!await waitFor(steady(function () { return Object.keys(rd(f.contentDocument)).join(); }, 3), 40000)) return [];
+      if (b.orderCount > 10) await waitFor(function () { return [].find.call(f.contentDocument.querySelectorAll('p'), function (e) { return /每頁顯示筆數/.test(e.textContent); }); }, 15000); // 換頁的按鈕比表格晚出現
       await size100(f.contentDocument, Math.min(b.orderCount || 1, 100));
       return Object.keys(await readPages(f.contentDocument, rd));
     } finally { f.remove(); }
@@ -223,7 +227,7 @@
       '<div class="sum"><div><small>應付金額</small><b>NT$ ' + money(yuan(b.amount)) + '</b></div><div><small>付款期限</small><b>' + ymd(b.settleDate).replace(/-/g, '/') + '</b></div><div><small>送貨期間</small><span>' + periodText(b) + '</span></div><div><small>送貨</small><span>' + b._o.length + ' 次</span></div></div>' +
       '<table><thead><tr><th>送貨日期</th><th>訂單編號</th><th class="r">貨款</th><th class="r">運費</th><th class="r">優惠</th><th class="r">金額</th></tr></thead><tbody>' +
       b._o.map(function (o) { var f = Number(o.freightAmount) || 0, d = Number(o.derateAmount) || 0; return '<tr><td>' + ymd(o.deliverDate).replace(/-/g, '/') + '</td><td>' + esc(o.orderNumAlias) + '</td><td class="r">' + money(yuan(o.amount - f + d)) + '</td><td class="r">' + (f ? money(yuan(f)) : '') + '</td><td class="r">' + (d ? '-' + money(yuan(d)) : '') + '</td><td class="r">' + money(yuan(o.amount)) + '</td></tr>'; }).join('') +
-      '<tr class="tt"><td colspan="2">合計' + (Number(b.roundAmount) ? '（抹零 ' + money(yuan(b.roundAmount)) + '）' : '') + '</td><td class="r">' + money(yuan(g)) + '</td><td class="r">' + money(yuan(fr)) + '</td><td class="r">' + (de ? '-' + money(yuan(de)) : '') + '</td><td class="r">' + money(yuan(b.amount)) + '</td></tr></tbody></table>' +
+      '<tr class="tt"><td colspan="2">合計' + (Number(b.roundAmount) ? '（抹零／折讓 ' + money(yuan(b.roundAmount)) + '）' : '') + '</td><td class="r">' + money(yuan(g)) + '</td><td class="r">' + money(yuan(fr)) + '</td><td class="r">' + (de ? '-' + money(yuan(de)) : '') + '</td><td class="r">' + money(yuan(b.amount)) + '</td></tr></tbody></table>' +
       '<div class="ft">' + esc([s.name, s.no && '統編 ' + s.no, s.addr, s.tel].filter(Boolean).join('　')) + '</div></section>';
   }
   function hOrder(b, o) {
@@ -294,6 +298,7 @@
           .concat(np ? [] : [yuan(g.price), yuan(g.total)].concat(i ? ['', '', '', ''] : [yuan(o.amount - f + d), yuan(f), yuan(d), yuan(o.amount)])));
       });
     });
+    if (!np && Number(b.roundAmount)) { var z = H.map(function () { return ''; }); z[0] = '抹零／折讓'; z[15] = -yuan(b.roundAmount); R.push(z); } // 帳單上另外折掉的，寫出來客人加起來才會對
     if (!np) { var t = H.map(function () { return ''; }); t[0] = '帳單合計'; t[15] = yuan(b.amount); R.push(t); }
     return R;
   }
@@ -303,19 +308,91 @@
     try { (0, eval)(src); await waitFor(function () { return T; }, 5000, 50); } finally { if (prev) window.__MK_PRICE_TEST = prev; else delete window.__MK_PRICE_TEST; }
     if (!T || !T.zip) throw new Error('Excel 工具載入失敗'); return T.zip;
   }
-  async function xlsx(zip, rows) {
+  /* 一個 Excel 可以有好幾個分頁。sheets＝[{ name, rows, w:[欄寬], bold:[第幾列], top:凍結列數, filter:標題在第幾列 }]
+   * 格子放文字、數字，或 { f:公式, v:先算好的值 }（手機預覽不會重算，所以值一定要先算好）。 */
+  function book(zip, sheets) {
     function col(i) { return String.fromCharCode(65 + i); }
-    var W = [12, 15, 20, 10, 14, 34, 20, 28, 8, 7, 9, 10, 11, 8, 8, 11], last = rows.length, X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', M = 'http://schemas.openxmlformats.org/', R = M + 'officeDocument/2006/relationships';
-    var body = rows.map(function (r, i) { var st = i === 0 || r[0] === '帳單合計' ? ' s="1"' : ''; return '<row r="' + (i + 1) + '">' + r.map(function (v, j) { if (v === '') return ''; var p = '<c r="' + col(j) + (i + 1) + '"' + st; return typeof v === 'number' ? p + '><v>' + v + '</v></c>' : p + ' t="inlineStr"><is><t xml:space="preserve">' + esc(String(v).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')) + '</t></is></c>'; }).join('') + '</row>'; }).join('');
+    function txt(v) { return esc(String(v).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '')); }
+    var X = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>', M = 'http://schemas.openxmlformats.org/', R = M + 'officeDocument/2006/relationships', T = 'application/vnd.openxmlformats-officedocument.spreadsheetml.', n = sheets.length;
+    function sheet(s) {
+      var body = s.rows.map(function (r, i) {
+        var st = (s.bold || []).indexOf(i + 1) >= 0 ? ' s="1"' : '';
+        return '<row r="' + (i + 1) + '">' + r.map(function (v, j) {
+          if (v === '' || v == null) return '';
+          var p = '<c r="' + col(j) + (i + 1) + '"' + st;
+          if (v.f) return p + (typeof v.v === 'number' ? '' : ' t="str"') + '><f>' + txt(v.f) + '</f><v>' + txt(v.v) + '</v></c>';
+          return typeof v === 'number' ? p + '><v>' + v + '</v></c>' : p + ' t="inlineStr"><is><t xml:space="preserve">' + txt(v) + '</t></is></c>';
+        }).join('') + '</row>';
+      }).join('');
+      return '<worksheet xmlns="' + M + 'spreadsheetml/2006/main"><sheetPr><pageSetUpPr fitToPage="1"/></sheetPr><sheetViews><sheetView workbookViewId="0">' + (s.top ? '<pane ySplit="' + s.top + '" topLeftCell="A' + (s.top + 1) + '" activePane="bottomLeft" state="frozen"/>' : '') + '</sheetView></sheetViews><cols>' +
+        s.w.map(function (w, i) { return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + w + '" customWidth="1"/>'; }).join('') + '</cols><sheetData>' + body + '</sheetData>' + (s.filter ? '<autoFilter ref="A' + s.filter + ':' + col(s.w.length - 1) + s.rows.length + '"/>' : '') + '<pageSetup paperSize="9" orientation="' + (s.w.length > 8 ? 'landscape' : 'portrait') + '" fitToWidth="1" fitToHeight="0"/></worksheet>';
+    }
     var F = {
-      '[Content_Types].xml': '<Types xmlns="' + M + 'package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>',
+      '[Content_Types].xml': '<Types xmlns="' + M + 'package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="' + T + 'sheet.main+xml"/>' + sheets.map(function (s, i) { return '<Override PartName="/xl/worksheets/sheet' + (i + 1) + '.xml" ContentType="' + T + 'worksheet+xml"/>'; }).join('') + '<Override PartName="/xl/styles.xml" ContentType="' + T + 'styles+xml"/></Types>',
       '_rels/.rels': '<Relationships xmlns="' + M + 'package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/officeDocument" Target="xl/workbook.xml"/></Relationships>',
-      'xl/workbook.xml': '<workbook xmlns="' + M + 'spreadsheetml/2006/main" xmlns:r="' + R + '"><sheets><sheet name="送貨明細" sheetId="1" r:id="rId1"/></sheets></workbook>',
-      'xl/_rels/workbook.xml.rels': '<Relationships xmlns="' + M + 'package/2006/relationships"><Relationship Id="rId1" Type="' + R + '/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="' + R + '/styles" Target="styles.xml"/></Relationships>',
-      'xl/styles.xml': '<styleSheet xmlns="' + M + 'spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Microsoft JhengHei"/></font><font><b/><sz val="11"/><name val="Microsoft JhengHei"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf fontId="0" xfId="0"/><xf fontId="1" xfId="0" applyFont="1"/></cellXfs></styleSheet>',
-      'xl/worksheets/sheet1.xml': '<worksheet xmlns="' + M + 'spreadsheetml/2006/main"><sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>' + rows[0].map(function (h, i) { return '<col min="' + (i + 1) + '" max="' + (i + 1) + '" width="' + W[i] + '" customWidth="1"/>'; }).join('') + '</cols><sheetData>' + body + '</sheetData><autoFilter ref="A1:' + col(rows[0].length - 1) + last + '"/></worksheet>'
+      'xl/workbook.xml': '<workbook xmlns="' + M + 'spreadsheetml/2006/main" xmlns:r="' + R + '"><sheets>' + sheets.map(function (s, i) { return '<sheet name="' + txt(s.name) + '" sheetId="' + (i + 1) + '" r:id="rId' + (i + 1) + '"/>'; }).join('') + '</sheets><calcPr fullCalcOnLoad="1"/></workbook>',
+      'xl/_rels/workbook.xml.rels': '<Relationships xmlns="' + M + 'package/2006/relationships">' + sheets.map(function (s, i) { return '<Relationship Id="rId' + (i + 1) + '" Type="' + R + '/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>'; }).join('') + '<Relationship Id="rId' + (n + 1) + '" Type="' + R + '/styles" Target="styles.xml"/></Relationships>',
+      'xl/styles.xml': '<styleSheet xmlns="' + M + 'spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Microsoft JhengHei"/></font><font><b/><sz val="11"/><name val="Microsoft JhengHei"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border/></borders><cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="2"><xf fontId="0" xfId="0"/><xf fontId="1" xfId="0" applyFont="1"/></cellXfs></styleSheet>'
     };
+    sheets.forEach(function (s, i) { F['xl/worksheets/sheet' + (i + 1) + '.xml'] = sheet(s); });
     return zip(Object.keys(F).map(function (k) { return { name: k, data: new TextEncoder().encode(X + F[k]) }; }));
+  }
+  function detailSheet(b) { var r = sheetRows(b); return { name: '送貨明細', rows: r, w: [12, 15, 20, 10, 14, 34, 20, 28, 8, 7, 9, 10, 11, 8, 8, 11].slice(0, r[0].length), bold: r[r.length - 1][0] === '帳單合計' ? [1, r.length] : [1], top: 1, filter: 1 }; }
+  function billSheet(b) { // 跟紙本帳單同樣的內容
+    var s = sup(b), d = function (x) { return ymd(x).replace(/-/g, '/'); }, t = [0, 0, 0];
+    var R = [[s.name + '　帳單'], ['客戶', nameOf(b)], ['帳單編號', String(b.billNo)], ['應付金額', yuan(b.amount)], ['付款期限', d(b.settleDate)], ['送貨期間', periodText(b)], [], ['送貨日期', '訂單編號', '貨款', '運費', '優惠', '金額']];
+    b._o.forEach(function (o) { var f = Number(o.freightAmount) || 0, e = Number(o.derateAmount) || 0; t[0] += o.amount - f + e; t[1] += f; t[2] += e; R.push([d(o.deliverDate), String(o.orderNumAlias), yuan(o.amount - f + e), yuan(f) || '', e ? -yuan(e) : '', yuan(o.amount)]); });
+    if (Number(b.roundAmount)) R.push(['抹零／折讓', '', '', '', '', -yuan(b.roundAmount)]);
+    R.push(['合計', '', yuan(t[0]), yuan(t[1]) || '', t[2] ? -yuan(t[2]) : '', yuan(b.amount)]);
+    var bold = [1, 4, 8, R.length]; R.push([], [[s.name, s.no && '統編 ' + s.no, s.addr, s.tel].filter(Boolean).join('　')]);
+    return { name: '帳單', rows: R, w: [13, 24, 11, 9, 9, 12], bold: bold };
+  }
+
+  /* ---------- 發票要分應稅、免稅的客戶 ----------
+   * 哪一家要分：帳務系統「客戶資料」自己那一列的備註有「應稅」或「分稅」，或是另外有一列叫「客戶名稱-稅」（稅額另外記一列的）。
+   * 照會計原本那份 Excel 的算法：應稅合計（未稅）× 5% 四捨五入＝稅額；總額＝貨款＋稅額。應稅品項清單在 tax-items.txt（品名|單位）。
+   * 品名一樣、只是單位不同的也算應稅。清單沒有、又不是生鮮（馬可分類：蔬菜、菇、辛香料、水果、蛋）的，程式不猜，列出來給會計打勾，打勾後金額自己重算。 */
+  var NOCUST = false, FRESH = [2021, 2025, 2027, 2045], TAXED = null;
+  function taxKey(s) { return norm(s).replace(/^%/, ''); }
+  function splitTax(b) { return !!b._tax; }
+  function needTax(b, x, cust) { var m = x && x.memo || '', n = norm(nameOf(b)) + '-稅'; return /應稅|分稅/.test(m) && !/(不用|不要|不必|不需|免)分/.test(m) || cust.some(function (c) { return norm(c.name) === n; }); }
+  async function loadTaxed() {
+    if (TAXED) return;
+    var r = window.__MK_TAX_SRC || await (async function () { var q = await fetch(BASE + 'tax-items.txt?t=' + Date.now()); if (!q.ok) throw new Error('讀不到應稅品項清單，先不做分稅的表'); return q.text(); })(), m = {};
+    r.split(/\r?\n/).forEach(function (l) { l = l.trim(); if (l && l[0] !== '#') m[taxKey(l.split('|')[0])] = 1; });
+    if (Object.keys(m).length < 50) throw new Error('應稅品項清單不完整，先不做分稅的表');
+    TAXED = m;
+  }
+  function taxSheets(b) {
+    var ask = [], at = {}, rows = [], sum = 0, tax = 0, S = '發票金額', Q0 = 17; // 要會計看的品項從第 17 列開始
+    function fresh(g) { return FRESH.indexOf(Number(g.categoryId)) >= 0 || /蛋類/.test(g.category && g.category.name || ''); }
+    function add(o, name, q, u, p, t, kind) {
+      var mark = kind === 'tax' ? '✓' : '';
+      if (kind === 'ask') {
+        if (!at[name]) { at[name] = Q0 + ask.length; ask.push([name, u, 0, '']); }
+        ask[at[name] - Q0][2] += t; mark = { f: "IF('" + S + "'!$E$" + at[name] + '="算應稅","✓","")', v: '' };
+      }
+      sum += t; if (kind === 'tax') tax += t;
+      rows.push([ymd(o.deliverDate), String(o.orderNumAlias), name, q, u, yuan(p), yuan(t), mark]);
+    }
+    b._o.forEach(function (o) {
+      (o.goods || []).forEach(function (g) { var n = String(g.goodsName || g.name || '').trim(); add(o, n, Number(g.quantity), g.unitName || '', g.price, Number(g.total) || 0, TAXED[taxKey(n)] ? 'tax' : fresh(g) || !Number(g.total) ? '' : 'ask'); });
+      var f = Number(o.freightAmount) || 0, d = Number(o.derateAmount) || 0; if (f) add(o, '運費', 1, '', f, f, 'ask'); if (d) add(o, '優惠', 1, '', -d, -d, 'ask');
+    });
+    var rd = -(Number(b.roundAmount) || 0); if (rd) add(b._o[b._o.length - 1], '抹零／折讓', 1, '', rd, rd, 'ask');
+    var gap = b.amount - sum; if (Math.abs(gap) >= 100) throw new Error('品項加起來跟帳單金額差 ' + money(yuan(-gap)) + ' 元，沒有做分稅的表');
+    if (Math.abs(gap) >= 1) add(b._o[b._o.length - 1], '尾差', 1, '', gap, gap, ''); // 後台四捨五入的零頭，補上才會跟帳單一樣
+    ask.forEach(function (a, k) { var d = 'TRIM(D' + (Q0 + k) + ')'; a[2] = yuan(a[2]); a.push({ f: 'IF(' + d + '="","",IF(OR(UPPER(' + d + ')="V",' + d + '="Ｖ",' + d + '="✓"),"算應稅","只認 V，請重打"))', v: '' }); });
+    var last = rows.length + 1, all = Math.round(yuan(sum)), tx = Math.round(yuan(tax)), t5 = Math.round(tx * 5 / 100);
+    var top = [[nameOf(b) + '　應稅／免稅'], ['送貨期間', periodText(b)], ['帳單編號', String(b.billNo)], [],
+      ['貨款合計（未稅）', { f: "ROUND(SUM('送貨明細'!G2:G" + last + '),0)', v: all }],
+      ['應稅貨款（未稅）', { f: "ROUND(SUMIFS('送貨明細'!G2:G" + last + ",'送貨明細'!H2:H" + last + ',"✓"),0)', v: tx }],
+      ['免稅貨款', { f: 'B5-B6', v: all - tx }], ['稅額 5%', { f: 'ROUND(B6*5%,0)', v: t5 }], ['應收總額', { f: 'B5+B8', v: all + t5 }], [],
+      ['要分給基金會的金額', '', '← 沒有就空著'], ['養護中心應收', { f: 'B9-B11', v: all + t5 }], [],
+      [ask.length ? '下面 ' + ask.length + ' 樣不在應稅清單，請看一下：要課稅的在 D 欄打 V，上面的金額會自己重算。沒打的算免稅。' : '所有品項都對到了，沒有要另外看的。'],
+      ['（清單有的已經算應稅；青菜、菇、辛香料、水果、蛋算免稅。）'], ask.length ? ['品名', '單位', '金額', '要課稅打 V', '結果'] : []];
+    return [{ name: S, rows: top.concat(ask), w: [30, 22, 14, 14, 16], bold: [1, 9, 12, 16] },
+      { name: '送貨明細', rows: [['送貨日期', '訂單編號', '品名', '數量', '單位', '單價', '小計', '應稅']].concat(rows), w: [12, 15, 30, 8, 14, 9, 10, 7], bold: [1], top: 1, filter: 1 }];
   }
 
   /* ---------- 畫面 ---------- */
@@ -325,7 +402,7 @@
   box.innerHTML = '<style>#mk-bd td,#mk-bd th{padding:5px 8px;border-bottom:1px solid #eee;text-align:left}#mk-bd th{position:sticky;top:0;background:#f3f6f4}#mk-bd table{border-collapse:collapse;width:100%}#mk-bd .go{font:700 15px "Microsoft JhengHei";padding:8px 14px;border:0;border-radius:8px;background:#2e7d4f;color:#fff;cursor:pointer}#mk-bd .go:disabled{background:#aaa}#mk-bd input[type=checkbox]{width:18px;height:18px}</style>' +
     '<div style="display:flex;align-items:center;gap:12px;background:#2e7d4f;color:#fff;padding:8px 14px"><b style="font-size:17px">🖨️ 月結文件</b><label>帳款月份 <input id="mk-d-m" type="month" style="font:inherit;color:#222;background:#fff;border:0;border-radius:4px;padding:1px 4px"></label><button id="mk-d-run" style="font:inherit;padding:1px 12px;cursor:pointer">讀取帳單</button><span style="flex:1"></span><button id="mk-d-x" style="background:none;border:0;color:#fff;font-size:20px;cursor:pointer">✕</button></div>' +
     '<div id="mk-d-st" style="padding:8px 14px;color:#555;white-space:pre-line;border-bottom:1px solid #eee">先用「會計月結帳單」生成帳單，再來這裡印。這裡只會讀資料，不會改帳單、也不會寄信。</div><div id="mk-d-body" style="flex:1;overflow:auto;padding:0 14px"></div>' +
-    '<div id="mk-d-bar" style="display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;border-top:2px solid #2e7d4f"><button class="go" data-k="a4">① 印 A4（帳單・明細・收據）</button><button class="go" data-k="a5">② 印 A5 正本</button><button class="go" data-k="env">③ 印小信封</button><button class="go" data-k="big">④ 印大信封</button><button class="go" data-k="xls">⑤ 下載明細 Excel</button><button id="mk-d-fm" style="font:inherit;padding:5px 12px;cursor:pointer">農民收據設定</button>' + Object.keys(ENVS).map(function (k) { return '<label>' + ENVS[k] + ' 寬 <input class="sz" data-e="' + k + '" data-n="0" type="number" step="0.1" style="width:56px;font:inherit"> 高 <input class="sz" data-e="' + k + '" data-n="1" type="number" step="0.1" style="width:56px;font:inherit"> 公分</label>'; }).join('') + '</div>';
+    '<div id="mk-d-bar" style="display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;border-top:2px solid #2e7d4f"><button class="go" data-k="a4">① 印 A4（帳單・明細・收據）</button><button class="go" data-k="a5">② 印 A5 正本</button><button class="go" data-k="env">③ 印小信封</button><button class="go" data-k="big">④ 印大信封</button><button class="go" data-k="xls">⑤ 下載電子檔（帳單＋明細）</button><button id="mk-d-fm" style="font:inherit;padding:5px 12px;cursor:pointer">農民收據設定</button>' + Object.keys(ENVS).map(function (k) { return '<label>' + ENVS[k] + ' 寬 <input class="sz" data-e="' + k + '" data-n="0" type="number" step="0.1" style="width:56px;font:inherit"> 高 <input class="sz" data-e="' + k + '" data-n="1" type="number" step="0.1" style="width:56px;font:inherit"> 公分</label>'; }).join('') + '</div>';
   document.body.appendChild(box);
   var $ = function (id) { return box.querySelector('#' + id); };
   function status(s) { $('mk-d-st').textContent = s; }
@@ -342,20 +419,21 @@
   (function () { var d = new Date(); if (d.getDate() <= 15) d.setDate(0); $('mk-d-m').value = window.__MK_BILL_MONTH || d.getFullYear() + '-' + pad2(d.getMonth() + 1); })();
   function lock(v) { BUSY = v; $('mk-d-run').disabled = $('mk-d-m').disabled = v; [].forEach.call(box.querySelectorAll('.sz'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('#mk-d-body input'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('.go'), function (b) { b.disabled = v; }); }
   function doneMap() { try { return JSON.parse(localStorage.getItem(LS_DONE)) || {}; } catch (e) { return {}; } }
-  var COLS = [['bill', '帳單'], ['detail', '明細'], ['receipt', '收據'], ['farm', '農民收據'], ['a5', 'A5正本'], ['env', '小信封'], ['big', '大信封'], ['file', 'Excel']];
+  var COLS = [['bill', '帳單'], ['detail', '明細'], ['receipt', '收據'], ['farm', '農民收據'], ['a5', 'A5正本'], ['env', '小信封'], ['big', '大信封'], ['file', '電子檔']];
 
   async function run() {
     var month = $('mk-d-m').value; if (BUSY || !/^\d{4}-\d{2}$/.test(month)) return;
     lock(true); unready(); $('mk-d-body').innerHTML = ''; $('mk-d-bar').style.display = 'none'; CACHE = {};
     try {
-      var by = {}, warn = '';
-      try { status('讀客戶要哪些文件…'); var c = await readCustomers(); c.forEach(function (x) { by[norm(x.name)] = x; }); c.forEach(function (x) { if (x.marcoName) by[norm(x.marcoName)] = x; }); }
-      catch (e) { warn = '\n⚠ 讀不到帳務系統的客戶資料（' + e.message + '），先預設每家只印帳單和信封，其他請自己勾。'; }
+      var by = {}, warn = '', cust = []; NOCUST = false;
+      try { status('讀客戶要哪些文件…'); var c = cust = await readCustomers(); c.forEach(function (x) { by[norm(x.name)] = x; }); c.forEach(function (x) { if (x.marcoName) by[norm(x.marcoName)] = x; }); }
+      catch (e) { NOCUST = true; warn = '\n⚠ 讀不到帳務系統的客戶資料（' + e.message + '），先預設每家只印帳單和信封，其他請自己勾；電子檔先不能做。'; }
       status('讀取帳單…');
       L = await readBills(month); MONTH = month; var dn = doneMap();
       L.forEach(function (b) {
         var x = b._c = by[norm(nameOf(b))] || null, elec = x && x.file && !x.paper; // 只要電子檔的不印紙本明細；帳單、收據、信封照各自的勾選
-        b._d = { bill: !x || x.bill !== false, detail: !elec && !!(x && x.detail && !x.a5), receipt: !!(x && x.receipt && !x.farm), farm: !!(x && x.farm), a5: !!(x && x.a5), env: false, big: false, file: !!(x && x.file) };
+        b._tax = needTax(b, x, cust);
+        b._d = { bill: !x || x.bill !== false, detail: !elec && !!(x && x.detail && !x.a5), receipt: !!(x && x.receipt && !x.farm), farm: !!(x && x.farm), a5: !!(x && x.a5), env: false, big: false, file: !!(x && x.file) || splitTax(b) };
         var odd = b._d.receipt && /收據/.test(x.memo || ''); // 備註有寫收據要特別開的（要寫品名、金額不同…），程式照帳單開會不對，不先勾
         if (b._d.detail || b._d.a5) b._d.big = true; else b._d.env = b._d.bill || b._d.receipt || b._d.farm; // 沒有紙本的不印信封，信封那一疊才會跟文件對得上
         b._odd = odd; if (odd) b._d.receipt = false;
@@ -394,6 +472,7 @@
   function note(b, dn) {
     var t = []; if (b._err) t.push('<b style="color:#b71c1c">' + esc(b._err) + '</b>');
     if (b._c && b._c.file && !b._c.paper && b._c.detail) t.push('明細只給電子檔');
+    if (splitTax(b)) t.push('<b style="color:#1b5e20">電子檔＝應稅／免稅分開的表，給會計開發票用</b>');
     if (b._c && b._c.invoice) t.push('<b style="color:#8a5a00">要開發票（人工）</b>');
     if (b._odd) t.push('<b style="color:#b71c1c">收據要另外開，沒有先勾</b>');
     if (b._c && b._c.memo) t.push('<b style="color:#8a5a00">備註：' + esc(b._c.memo) + '</b>');
@@ -401,7 +480,7 @@
     if (b.billStatus === 'CheckOut') t.push('已付款');
     if (!b._c) t.push('客戶資料對不到');
     if (b._l && !b._err && (b._d.env || b._d.big) && addrBad(b)) t.push('<b style="color:#b71c1c">信封地址沒有縣市，請手寫補上</b>');
-    if (dn[b.id]) t.push('<span style="color:#1b5e20">已開過：' + esc(dn[b.id].map(function (k) { return { a4: 'A4', a5: 'A5', env: '小信封', big: '大信封', xls: 'Excel' }[k]; }).join('、')) + '</span>');
+    if (dn[b.id]) t.push('<span style="color:#1b5e20">已開過：' + esc(dn[b.id].map(function (k) { return { a4: 'A4', a5: 'A5', env: '小信封', big: '大信封', xls: '電子檔' }[k]; }).join('、')) + '</span>');
     return t.join('　');
   }
   function want(k) { return L.filter(function (b) { var d = b._d; return b._on && (k === 'a4' ? d.bill || d.detail || d.receipt || d.farm : k === 'xls' ? d.file : d[k]); }); }
@@ -471,10 +550,20 @@
       var ok = l.filter(function (b) { return !b._err; }), bad = l.length - ok.length;
       if (!ok.length) throw new Error('勾選的 ' + l.length + ' 張帳單，訂單都跟帳單對不起來，沒有印');
       if (k === 'xls') {
-        var zip = await zipTool(), fs = [], used = {}, m = MONTH;
-        for (var i = 0; i < ok.length; i++) { var nm = (nameOf(ok[i]) + '_' + m + '_送貨明細').replace(/[\\\/:*?"<>|]/g, '_'); if (used[nm]) nm += '_' + ok[i].billNo; used[nm] = 1; fs.push({ name: nm + '.xlsx', blob: await xlsx(zip, sheetRows(ok[i])) }); }
+        if (NOCUST) throw new Error('讀不到帳務系統的客戶資料，不知道哪幾家的發票要分應稅、免稅，先不做電子檔。請按「讀取帳單」再試一次');
+        var zip = await zipTool(), fs = [], used = {}, m = MONTH, done = [];
+        for (var i = 0; i < ok.length; i++) {
+          var b = ok[i], np = hidePrice(nameOf(b)), sh;
+          try { // 一家做不出來，不要害其他家也沒有
+            if (b._tax && np) throw new Error('備註要分稅，但這一家是不印價格的客戶，沒有做電子檔');
+            if (b._tax) { await loadTaxed(); sh = taxSheets(b); } else sh = np ? [detailSheet(b)] : [billSheet(b), detailSheet(b)];
+          } catch (e) { b._err = e.message; delete CACHE[b.id]; bad++; continue; }
+          var nm = (nameOf(b) + '_' + m + (b._tax ? '_應稅免稅' : np ? '_送貨明細' : '_帳單明細')).replace(/[\\\/:*?"<>|]/g, '_'); if (used[nm]) nm += '_' + b.billNo; used[nm] = 1;
+          fs.push({ name: nm + '.xlsx', blob: await book(zip, sh) }); done.push(b);
+        }
+        ok = done; if (!ok.length) throw new Error('沒有做出電子檔，原因請看表格的紅字');
         var out = fs[0].blob, fn = fs[0].name;
-        if (fs.length > 1) { var ent = []; for (var j = 0; j < fs.length; j++) ent.push({ name: fs[j].name, data: new Uint8Array(await fs[j].blob.arrayBuffer()) }); out = new Blob([await zip(ent)], { type: 'application/zip' }); fn = m + '_送貨明細_' + fs.length + '家.zip'; }
+        if (fs.length > 1) { var ent = []; for (var j = 0; j < fs.length; j++) ent.push({ name: fs[j].name, data: new Uint8Array(await fs[j].blob.arrayBuffer()) }); out = new Blob([await zip(ent)], { type: 'application/zip' }); fn = m + '_電子檔_' + fs.length + '家.zip'; }
         if (window.__MK_BD_CAPTURE) window.__MK_BD_CAPTURE(k, fs); else { var a = document.createElement('a'); a.href = URL.createObjectURL(out); a.download = fn; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000); }
       } else {
         var h = build(k, ok);
@@ -482,10 +571,10 @@
         if (window.__MK_BD_CAPTURE) window.__MK_BD_CAPTURE(k, h);
       }
       if (k === 'xls') mark(k, ok);
-      status((k === 'xls' ? '好了，' + ok.length + ' 家的檔案在「下載」，請看過再寄給客人。' : '整理好了，請按下面紅色按鈕打開列印頁。') + (bad ? '\n⚠ 有 ' + bad + ' 張帳單的訂單跟帳單對不起來，沒有做，請看表格的紅字。' : ''));
+      status((k === 'xls' ? '好了，' + ok.length + ' 家的檔案在「下載」，請看過再寄給客人。' : '整理好了，請按下面紅色按鈕打開列印頁。') + (bad ? '\n⚠ 有 ' + bad + ' 張帳單沒有做，原因請看表格的紅字。' : ''));
     } catch (e) { status('發生錯誤：' + e.message); console.error(e); }
     finally { document.title = TT; lock(false); renote(); refresh(); if (go) go(); }
   }
   [].forEach.call(box.querySelectorAll('.go'), function (b) { b.onclick = function () { make(b.dataset.k); }; });
-  window.__MK_BD = { build: build, xlsx: xlsx, zipTool: zipTool, loadNoPrice: loadNoPrice, run: run, make: make, bills: function () { return L; }, refresh: refresh, render: render, capital: capital, sheetRows: sheetRows, windowOf: windowOf };
+  window.__MK_BD = { build: build, book: book, billSheet: billSheet, detailSheet: detailSheet, taxSheets: taxSheets, loadTaxed: loadTaxed, zipTool: zipTool, loadNoPrice: loadNoPrice, run: run, make: make, bills: function () { return L; }, refresh: refresh, render: render, capital: capital, sheetRows: sheetRows, windowOf: windowOf };
 })();
