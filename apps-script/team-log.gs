@@ -689,7 +689,7 @@ function TL_addReplyRows_(ss, key, items) {
 // 當天的提醒信已經寄過才補登的：只寄新增的那幾件給負責的人，擁有者收全部
 function TL_sendAdded_(ss, key, rows) {
   var people = TL_people_(ss), me = Session.getEffectiveUser().getEmail(), by = {};
-  by[me] = rows;
+  if (!TL_ownerOff_()) by[me] = rows;
   rows.forEach(function (v) {
     TL_mailsOf_(people, v[TL_E.WHO]).forEach(function (m) {
       if (m.toLowerCase() !== me.toLowerCase()) (by[m] = by[m] || []).push(v);
@@ -750,6 +750,13 @@ function TL_testMail() {
   TL_sendQuality_(true, at8);
 }
 
+// 2026-12-26 擁有者決定：每天的信併進「幕僚長早報」，疏失提醒（早上、下午、補登）不再寄給擁有者，同事照舊。
+// 週六的登記情況、測試信照寄。要恢復：把日期改成空字串 ''。
+var TL_OWNER_OFF_FROM = '2026/12/27';
+function TL_ownerOff_(now) {
+  return !!TL_OWNER_OFF_FROM && Utilities.formatDate(now || new Date(), TL.TZ, 'yyyy/MM/dd') >= TL_OWNER_OFF_FROM;
+}
+
 function TL_errLink_(ss) {
   return 'https://docs.google.com/spreadsheets/d/' + TL.SS_ID + '/edit#gid=' + ss.getSheetByName(TL.ERR).getSheetId();
 }
@@ -767,6 +774,7 @@ function TL_sendReminder_(testOnlyMe, now, qualitySent) {
     qualitySent: !!qualitySent, test: !!testOnlyMe, dayLog: TL_dayLog_()
   });
   if (testOnlyMe) mails = mails.filter(function (m) { return m.to === me; });
+  else if (TL_ownerOff_(now)) mails = mails.filter(function (m) { return m.to.toLowerCase() !== me.toLowerCase(); });
   mails.forEach(function (m) {
     try {
       MailApp.sendEmail({ to: m.to, subject: m.subject + (testOnlyMe ? '（測試）' : ''), body: m.text, htmlBody: m.html, inlineImages: m.inline, name: '記錄表提醒' });
