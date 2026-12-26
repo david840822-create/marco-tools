@@ -1,7 +1,7 @@
 /* 馬可小幫手：會計月結帳單（GitHub 上的 bill.js）
  * 流程（2026-12-24 會計會議定）：
  *   1. 選帳款月份 → 用「到貨日」抓所有「未出帳」的訂單（後台「手動生成帳單」只能選下單日，容易漏或跨月算錯）。
- *   2. 帳務系統「客戶資料」：結帳週期、付款天數、要哪些文件（價格網路程式 ?action=billing，要價格密碼）。
+ *   2. 帳務系統「客戶資料」：結帳週期、結帳日（下個月幾號付）、要哪些文件（價格網路程式 ?action=billing，要價格密碼）。
  *   3. 檢查：運費（規則跟會計早上核對同一套）、金額 0、還沒送達。有問題的客戶不預先勾選。
  *   4. 以前月份漏結的單另外列出來，會計勾了才會一起出帳。
  *   5. 會計看過總表、按兩次才生成。帳單一生成，後台就會寄到客戶信箱，收不回來。打開時預設是「演練」。
@@ -83,14 +83,15 @@
     if (!c || +c[1] !== +c[2] + 1 || +c[1] > 28) return { from: ymd(new Date(y, m - 1, 1)), to: ymd(new Date(y, m, 0)), bad: true };
     return { from: ymd(new Date(y, m - 2, +c[1])), to: ymd(new Date(y, m - 1, +c[2])) };
   }
-  /* 應付日＝期間最後一天＋「結帳日」欄的天數（跟帳務系統同一個算法，2026/11 的 142 筆全部一致）。
-   * 後台不能選過去的日期，已經過了就用今天。 */
-  function dueRaw(period, payDay) { return payDay > 0 ? addDays(period.to, payDay) : ''; }
-  function dueOf(period, payDay) {
-    if (!(payDay > 0)) return '';
-    var d = addDays(period.to, payDay), t = ymd(new Date());
-    return d < t ? t : d;
+  /* 付款期限＝期間結束的下個月幾號，幾號看「客戶資料」的「結帳日」欄；30、31＝月底。跟會計手動開帳單選的一樣
+   * （2026 年 9～12 月的帳單比過）。2026-12-26 起這一欄統一寫幾號，不再是「加幾天」。後台不能選過去的日期，已經過了就用今天。 */
+  function payNo(v) { var n = num(v); return n >= 1 && n <= 31 && n === Math.floor(n) ? (n >= 30 ? 31 : n) : 0; } // 0＝沒寫或看不懂（例如 60）
+  function dueRaw(period, pay) {
+    var n = payNo(pay); if (!n) return '';
+    var y = +period.to.slice(0, 4), m = +period.to.slice(5, 7); // m 剛好是下個月（月份從 0 算）
+    return ymd(new Date(y, m, Math.min(n, new Date(y, m + 1, 0).getDate())));
   }
+  function dueOf(period, pay) { var d = dueRaw(period, pay), t = ymd(new Date()); return d && d < t ? t : d; }
 
   /* ---------- 畫面 ---------- */
   var box = document.createElement('div');
@@ -388,9 +389,9 @@
   /* ---------- 檢查 ---------- */
   function customerMap(cust) {
     var by = {}, twice = {};
-    cust.forEach(function (c) { var k = norm(c.name), p = by[k]; if (p && (p.payDay !== c.payDay || p.cycle !== c.cycle)) twice[k] = 1; by[k] = c; });
+    cust.forEach(function (c) { var k = norm(c.name), p = by[k]; if (p && (payNo(p.payDay) !== payNo(c.payDay) || p.cycle !== c.cycle)) twice[k] = 1; by[k] = c; });
     var mp = {}; // 有填對照的優先
-    cust.forEach(function (c) { if (!c.marcoName) return; var k = norm(c.marcoName), p = mp[k]; if (p && (p.payDay !== c.payDay || p.cycle !== c.cycle)) twice[k] = 1; by[k] = mp[k] = c; });
+    cust.forEach(function (c) { if (!c.marcoName) return; var k = norm(c.marcoName), p = mp[k]; if (p && (payNo(p.payDay) !== payNo(c.payDay) || p.cycle !== c.cycle)) twice[k] = 1; by[k] = mp[k] = c; });
     Object.keys(twice).forEach(function (k) { by[k] = Object.assign({}, by[k], { twice: true }); });
     return by;
   }
@@ -559,15 +560,15 @@
     var sameName = {}; Object.keys(gs).forEach(function (k) { var n = gs[k].name; sameName[n] = (sameName[n] || 0) + 1; });
     G = Object.keys(gs).map(function (k) {
       var g = gs[k], nm = norm(g.name); g.warn = []; g.note = []; g.stop = '';
-      g.due = g.c ? dueOf(g.per, num(g.c.payDay)) : ''; g.due0 = g.c ? dueRaw(g.per, num(g.c.payDay)) : '';
+      g.due = g.c ? dueOf(g.per, g.c.payDay) : ''; g.due0 = g.c ? dueRaw(g.per, g.c.payDay) : '';
       g.budget = !/私人|另購/.test(nm) && RAW.budget.some(function (x) { return nm.indexOf(x) >= 0; });
       // stop＝不能從這裡出帳（不能勾）；warn＝先看過，不預先勾；note＝知道就好
       if (HOLD[k]) g.stop = HOLD[k];
       else if (g.budget) g.stop = '預算制客戶：馬可的金額不是要收的金額，不能從這裡出帳';
       else if (!g.c) g.stop = '帳務系統「客戶資料」找不到這個名稱。平常當場收現金的不用理；要月結的請加一列；兩邊名稱不同的，在「馬可客戶名稱」欄填對照（沒有這一欄就在最右邊加），再按「只重讀客戶資料」';
       else if (g.per.bad) g.stop = '客戶資料的「結帳週期」看不懂（' + g.c.cycle + '），請改成像 26-25';
-      else if (!g.due) g.stop = '客戶資料沒有「結帳日」天數，算不出付款期限';
-      else if (g.c.twice) g.stop = '客戶資料有兩列同名（或對到同一個馬可客戶名稱），天數或週期不一樣，請留一列';
+      else if (!g.due) g.stop = num(g.c.payDay) ? '客戶資料的「結帳日」要寫幾號付款（1～31，30 就是月底），現在寫 ' + g.c.payDay + '，算不出付款期限' : '客戶資料的「結帳日」沒有寫，或寫的不是數字（下個月幾號付，只寫 5，不要寫 5號、月底；月底寫 30），算不出付款期限';
+      else if (g.c.twice) g.stop = '客戶資料有兩列同名（或對到同一個馬可客戶名稱），付款日或週期不一樣，請留一列';
       if (g.stop) g.warn.push(g.stop);
       if (g.c && g.c.trip && !g.stop) g.warn.push('隔趟結的客戶：平常是下一趟收款時就開帳單，不是月底一起開，確定要現在開才勾');
       if (g.c && g.c.bill === false && !g.budget) g.warn.push('客戶資料沒有勾「帳單」');
@@ -716,7 +717,7 @@
   }
   function one(s) { return String(s).replace(/\s+/g, ' ').trim(); }
   async function makeBill(g, say) {
-    g.due = dueOf(g.per, num(g.c.payDay)); // 跑過半夜 12 點，原本的「今天」會變成過去
+    g.due = dueOf(g.per, g.c.payDay); // 跑過半夜 12 點，原本的「今天」會變成過去
     var pick = g.pick, days = pick.map(function (o) { return o.created.slice(0, 10); }).sort();
     var f = openFrame('/bill/add'), doc;
     try {
@@ -902,7 +903,7 @@
       if (had[norm(n)]) return; had[norm(n)] = 1;
       if (norm(n).length < 2 || /[、，,;；]/.test(n)) { out.skip.push(n + '（名稱不能用這裡查）'); return; }
       if (c.bill === false || budget.some(function (x) { return norm(n).indexOf(x) >= 0; })) return; // 本來就不從這裡出帳
-      var why = c.trip ? '隔趟結' : c.twice ? '客戶資料有兩列' : p.bad ? '結帳週期看不懂' : !(num(c.payDay) > 0) ? '沒有結帳日' : '';
+      var why = c.trip ? '隔趟結' : c.twice ? '客戶資料有兩列' : p.bad ? '結帳週期看不懂' : !payNo(c.payDay) ? '結帳日沒寫或不是 1～31' : '';
       if (why) { out.skip.push(n + '（' + why + '）'); return; }
       if (p.to >= today) return;
       out.push({ name: n, to: p.to });
@@ -994,5 +995,5 @@
   };
 
   home();
-  window.__MK_BILL = { home: home, practice: practice, coach: coach, coachText: coachText, due: due, partsOf: partsOf, loadSaved: loadSaved, saveSaved: saveSaved, savedOrders: savedOrders, stale: stale, recheck: recheck, run: run, reread: reread, reloadFreight: reloadFreight, progText: progText, raw: function () { return RAW; }, unsure: unsure, noteUnsure: noteUnsure, build: build, csvRows: csvRows, outcome: outcome, recentBills: recentBills, toOrder: toOrder,  go: go, groups: function () { return G; }, periodOf: periodOf, dueOf: dueOf, norm: norm };
+  window.__MK_BILL = { payNo: payNo, dueRaw: dueRaw, home: home, practice: practice, coach: coach, coachText: coachText, due: due, partsOf: partsOf, loadSaved: loadSaved, saveSaved: saveSaved, savedOrders: savedOrders, stale: stale, recheck: recheck, run: run, reread: reread, reloadFreight: reloadFreight, progText: progText, raw: function () { return RAW; }, unsure: unsure, noteUnsure: noteUnsure, build: build, csvRows: csvRows, outcome: outcome, recentBills: recentBills, toOrder: toOrder,  go: go, groups: function () { return G; }, periodOf: periodOf, dueOf: dueOf, norm: norm };
 })();
