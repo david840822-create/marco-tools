@@ -325,14 +325,25 @@
     return D;
   }
   /* 信封直的進紙（短邊先進），所以紙是直的、字轉 90 度。x 的尺寸用公分 */
-  function envCss(x) {
-    var W = Math.round(Math.max(x.w, x.h) * 100) / 10, H = Math.round(Math.min(x.w, x.h) * 100) / 10, r = x.w >= x.h ? (x.flip ? 'rotate(-90deg) translateX(-' + W + 'mm)' : 'rotate(90deg) translateY(-' + H + 'mm)') : x.flip ? 'translate(' + H + 'mm,' + W + 'mm) rotate(180deg)' : 'none';
+  function paperOf(x) { return Math.abs(x.w - 22) <= 1 && Math.abs(x.h - 11) <= 1 ? Object.assign({}, x, { w: 22, h: 11 }) : x; }
+  function envCss(x0) {
+    var x = paperOf(x0), W = Math.round(Math.max(x.w, x.h) * 100) / 10, H = Math.round(Math.min(x.w, x.h) * 100) / 10, r = x.w >= x.h ? (x.flip ? 'rotate(-90deg) translateX(-' + W + 'mm)' : 'rotate(90deg) translateY(-' + H + 'mm)') : x.flip ? 'translate(' + H + 'mm,' + W + 'mm) rotate(180deg)' : 'none';
     return '@page{size:' + H + 'mm ' + W + 'mm;margin:0}.env{width:' + H + 'mm;height:' + (W - 0.5) + 'mm;max-width:none!important;padding:0!important}.ev{position:absolute;left:0;top:0;transform-origin:0 0;transform:' + r + ';' + evSize(x) + '}' + evText(x);
   }
   function evSize(x) { return 'width:' + x.w * 10 + 'mm;height:' + x.h * 10 + 'mm'; }
-  function evText(x) {
-    var z = x.pt / 100, m = 'transform:translate(' + x.dx + 'mm,' + x.dy + 'mm)';
-    return '.fr{font-size:' + 9 * z + 'pt;' + m + (x.from ? '' : ';display:none') + '}.tn{font-size:' + 13 * z + 'pt;' + m + '}.tn b{font-size:' + 18 * z + 'pt}';
+  function evText(x, a) { // a＝選擇器前綴。字的大小用 em，太長時整塊縮小才不會被切掉
+    a = a || ''; var z = x.pt / 100;
+    return a + '.fr{position:absolute;left:' + (10 + x.dx) + 'mm;top:' + (8 + x.dy) + 'mm;font-size:' + 9 * z + 'pt' + (x.from ? '' : ';display:none') + '}' + a + '.tn{position:absolute;left:calc(36% + ' + x.dx + 'mm);top:calc(40% + ' + x.dy + 'mm);right:6mm;font-size:' + 13 * z + 'pt}' + a + '.tn b{font-size:1.385em}';
+  }
+  /* 地址或名稱太長：在列印頁自己縮小字，還是放不下的寫在最上面 */
+  function fitText() {
+    var bad = []; [].forEach.call(document.querySelectorAll('.env'), function (e) {
+      var t = e.querySelector('.tn'), ev = e.querySelector('.ev'), lb = getComputedStyle(t).position === 'static', f = parseFloat(getComputedStyle(t).fontSize), min = f * 0.45;
+      function over() { return lb ? e.scrollHeight > e.clientHeight + 1 : t.offsetTop + t.scrollHeight > ev.clientHeight - 11 || t.scrollWidth > t.clientWidth + 1; }
+      while (over() && f > min) { f *= 0.95; t.style.fontSize = f + 'px'; }
+      if (over()) bad.push(t.querySelector('b').textContent);
+    });
+    if (bad.length) { var d = document.createElement('div'); d.style.cssText = 'color:#c62828;font-weight:700'; d.textContent = '⚠ 字太多，這幾家會被切掉，請把字調小或往左、往上移：' + bad.join('、'); document.getElementById('bar').appendChild(d); }
   }
   function envBad(x) { // 印表機放不進去的尺寸（L6580 驅動程式：短邊 6.4～21.5、長邊至少 12.7 公分）
     if (!(x.w > 0 && x.h > 0)) return '還沒填寬和高';
@@ -346,7 +357,7 @@
     '.rc h1{text-align:center;font-size:22pt;letter-spacing:2mm}.rd{text-align:right;margin:4mm 0}.rc table{border:.4mm solid #000}.rc th{width:36mm;border-right:.2mm solid #999}.rc th,.rc td{padding:3mm;font-size:13pt}' +
     '.a5 .od{border:0;padding:0;margin:0;break-inside:auto;break-after:page;font-size:11pt}.a5 .od:last-child{break-after:auto}.a5 .nm{display:inline;font-weight:700}.a5 .od td,.a5 .od th{padding:1mm}.env{position:relative;overflow:hidden;break-after:page}.env:last-child{break-after:auto}.fr{position:absolute;left:10mm;top:8mm;font-size:9pt}.tn{position:absolute;left:36%;top:40%;right:8mm;font-size:13pt}.tn b{font-size:18pt}' +
     '#bar{position:sticky;top:0;background:#e8f5e9;border-bottom:2px solid #2e7d4f;padding:10px 16px;font-size:12pt;z-index:9}#bar button{font:700 13pt "Microsoft JhengHei";padding:6px 20px;background:#2e7d4f;color:#fff;border:0;border-radius:6px;cursor:pointer}@media print{#bar{display:none}}@media screen{.pg,.a5 .od,.env{margin:8mm auto;padding:12mm;box-shadow:0 0 6px #aaa;max-width:210mm}}';
-  function page(title, tip, rule, body) { return '<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + CSS + FARM_CSS + rule + '</style></head><body><div id="bar"><button onclick="print()">列印</button>　' + tip + '</div>' + body + '</body></html>'; }
+  function page(title, tip, rule, body) { return '<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + CSS + FARM_CSS + rule + '</style></head><body><div id="bar"><button onclick="print()">列印</button>　' + tip + '</div>' + body + (/class="env"/.test(body) ? '<script>(' + fitText + ')()<\/script>' : '') + '</body></html>'; }
 
   /* ---------- 給客人的明細 Excel：訂單清單＋訂單內容合成一張 ---------- */
   function sheetRows(b) {
@@ -470,7 +481,7 @@
   $('mk-d-x').onclick = function () { if (BUSY && !confirm('還在整理，確定要關掉嗎？')) return; box.remove(); };
   function sizeOf(k) { var x = setting()[k]; return envBad(x) ? null : [x.w, x.h]; }
   (function () { var d = new Date(); if (d.getDate() <= 15) d.setDate(0); $('mk-d-m').value = window.__MK_BILL_MONTH || d.getFullYear() + '-' + pad2(d.getMonth() + 1); })();
-  function lock(v) { BUSY = v; $('mk-d-run').disabled = $('mk-d-m').disabled = v; $('mk-d-ps').disabled = $('mk-d-ps0').disabled = v; [].forEach.call(box.querySelectorAll('#mk-d-body input'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('.go'), function (b) { b.disabled = v; }); }
+  function lock(v) { BUSY = v; $('mk-d-run').disabled = $('mk-d-m').disabled = v; $('mk-d-ps').disabled = $('mk-d-ps0').disabled = v; [].forEach.call(box.querySelectorAll('#mk-d-sf input,#mk-d-sf select'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('#mk-d-body input'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('.go'), function (b) { b.disabled = v; }); }
   function doneMap() { try { return JSON.parse(localStorage.getItem(LS_DONE)) || {}; } catch (e) { return {}; } }
   var COLS = [['bill', '帳單'], ['detail', '明細'], ['receipt', '收據'], ['farm', '農民收據'], ['a5', 'A5正本'], ['env', '小信封'], ['big', '大信封'], ['file', '電子檔']];
 
@@ -543,23 +554,29 @@
   /* 資料讀好、頁面做好，再讓人按一下打開。先開新分頁的話，後台分頁會被 Chrome 當背景放慢，讀幾分鐘像當掉 */
   function unready() { var d = $('mk-d-rd'); if (d) d.remove(); }
   function ready(k, ok, bad) {
-    unready(); var d = document.createElement('div'), E = ENVS[k], it = E ? envs(ok) : ok, u = E ? ' 個' : ' 張帳單', t = { a4: 'A4', a5: 'A5 正本' }[k] || E, x = setting()[k], z = E && sizeOf(k), label = z && tooBig(z), n = label ? 0 : Math.floor(x.n) || 0, parts = [];
-    if (!(n > 0)) n = it.length;
-    for (var i = 0; i < it.length; i += n) parts.push(it.slice(i, i + n));
+    unready(); var d = document.createElement('div'), E = ENVS[k], u = E ? ' 個' : ' 張帳單', t = { a4: 'A4', a5: 'A5 正本' }[k] || E, x = setting()[k], z = E && sizeOf(k), label = z && tooBig(z), n = label ? 0 : Math.floor(x.n) || 0, dn = doneMap(), parts = [];
+    function same(b) { return E ? ok.filter(function (o) { return envKey(o) === envKey(b); }) : [b]; }
+    function was(b) { return same(b).every(function (o) { return (dn[o.id] || []).indexOf(k) >= 0; }); }
+    var all = E ? envs(ok) : ok, neu = all.filter(function (b) { return !was(b); }), old = all.filter(was); // 印過的另外切：改了一批幾個或勾選，也不會跟沒印的混在一起重印
+    function split(l, re) { var m = n > 0 ? n : l.length, c = Math.ceil(l.length / m); for (var i = 0; i < l.length; i += m) parts.push({ l: l.slice(i, i + m), re: re, no: i / m + 1, of: c, a: i + 1 }); }
+    split(neu, false); split(old, true);
+    function name(p) { var r = p.re ? '重印' : ''; return p.of === 1 ? (p.re ? '重印 ' : '打開 ') + t + '（' + p.l.length + u + '）' + (p.re ? '' : '，去列印') : r + '第 ' + p.no + ' 批　' + p.a + '～' + (p.a + p.l.length - 1); }
+    function btns(re) { return parts.map(function (p, i) { var big = !re && p.of === 1; return p.re === re ? '<button data-p="' + i + '" style="font:700 ' + (big ? 18 : 15) + 'px Microsoft JhengHei;padding:10px ' + (big ? 30 : 14) + 'px;margin:3px;border:0;border-radius:8px;color:#fff;cursor:pointer"></button>' : ''; }).join(''); }
     d.id = 'mk-d-rd'; d.style.cssText = 'padding:12px 14px;background:#fff8e1;border-top:2px solid #e0a800;text-align:center;max-height:38vh;overflow:auto';
-    function one(p) { return parts.length === 1 ? '打開 ' + t + '（' + it.length + u + '），去列印' : '第 ' + (p + 1) + ' 批　' + (p * n + 1) + '～' + (p * n + parts[p].length); }
-    function did(p) { var dn = doneMap(); return parts[p].every(function (b) { return (dn[b.id] || []).indexOf(k) >= 0; }); }
-    d.innerHTML = (parts.length > 1 ? '<div style="margin-bottom:8px"><b>' + t + ' 共 ' + it.length + u + '，分 ' + parts.length + ' 批。</b>放好一批的紙，按一批；印完再放下一批。綠色是打開過的，卡紙可以再按一次重印那一批。</div>' : '') + parts.map(function (_, p) { return '<button data-p="' + p + '" style="font:700 ' + (parts.length > 1 ? 15 : 18) + 'px Microsoft JhengHei;padding:10px ' + (parts.length > 1 ? 14 : 30) + 'px;margin:3px;border:0;border-radius:8px;color:#fff;cursor:pointer"></button>'; }).join('') +
+    d.innerHTML = (neu.length > n && n > 0 ? '<div style="margin-bottom:8px"><b>' + t + ' 還有 ' + neu.length + u + '沒印，分 ' + Math.ceil(neu.length / n) + ' 批。</b>放好一批的紙，按一批；印完再放下一批。按過的會變綠色，卡紙可以再按一次重印那一批。</div>' : '') + btns(false) +
+      (old.length ? '<div style="margin-top:8px">' + (neu.length ? '' : '<b>勾選的都打開過了。</b>') + '以前打開過的 ' + old.length + u + '，要重印才按：' + btns(true) + '</div>' : '') +
       (E && !label ? '<div style="margin-top:8px">列印畫面的印表機選「<b>' + PQ[k] + '</b>」。沒有這一台的電腦，先看「列印設定」。</div>' : '');
-    function paint(b) { var p = +b.dataset.p, ok1 = did(p); b.textContent = (ok1 && parts.length > 1 ? '✓ ' : '') + one(p); b.style.background = ok1 && parts.length > 1 ? '#2e7d4f' : '#c62828'; }
     [].forEach.call(d.querySelectorAll('[data-p]'), function (b) {
-      paint(b);
+      var p = parts[+b.dataset.p]; b.textContent = name(p); b.style.background = p.re ? '#757575' : '#c62828';
       b.onclick = function () {
-        var p = +b.dataset.p, L1 = parts[p], keys = L1.map(envKey);
-        if (!openPage(build(k, L1, parts.length > 1 ? '（第 ' + (p + 1) + '/' + parts.length + ' 批）' : ''))) return;
-        mark(k, E ? ok.filter(function (o) { return keys.indexOf(envKey(o)) >= 0; }) : L1); paint(b);
-        status('已打開 ' + t + (parts.length > 1 ? ' 第 ' + (p + 1) + ' 批' : '') + '（' + L1.length + u + '）。請到新分頁按「列印」，一定要選單面列印。' + (bad ? '\n⚠ 有 ' + bad + ' 張帳單的訂單跟帳單對不起來，沒有印，請看表格的紅字。' : ''));
-        renote();
+        try {
+          if (E && !sizeOf(k)) { unready(); status('信封的寬和高不對，沒有打開。請看「列印設定」，改好再按一次。'); return; }
+          if (!openPage(build(k, p.l, p.of > 1 ? '（' + (p.re ? '重印' : '') + '第 ' + p.no + '/' + p.of + ' 批）' : ''))) return;
+          mark(k, [].concat.apply([], p.l.map(same)));
+          b.textContent = '✓ ' + name(p); b.style.background = '#2e7d4f';
+          status('已打開 ' + t + (p.of > 1 ? ' 第 ' + p.no + ' 批' : '') + '（' + p.l.length + u + '）。請到新分頁按「列印」，一定要選單面列印。' + (bad ? '\n⚠ 有 ' + bad + ' 張帳單的訂單跟帳單對不起來，沒有印，請看表格的紅字。' : ''));
+          renote();
+        } catch (e) { status('打不開列印頁：' + e.message); console.error(e); }
       };
     });
     box.insertBefore(d, $('mk-d-bar'));
@@ -576,7 +593,7 @@
     if (k === 'a4') return page('月結帳單 A4' + sub, '紙張選 <b>A4</b>，<b>一定要選單面列印</b>（雙面會把別家的印在背面）。同一家的帳單、明細、收據連在一起。', '@page{size:A4;margin:12mm}', l.map(function (b) { return (b._d.bill ? hBill(b) : '') + (b._d.detail ? hDetail(b) : '') + (b._d.receipt ? hReceipt(b) : '') + (b._d.farm ? hFarmer(farm(), yuan(b.amount), MONTH, nameOf(b) + '　帳單 ' + b.billNo) : ''); }).join(''));
     if (k === 'a5') return page('A5 正本' + sub, '印表機放 <b>A5</b>，紙張選 A5，<b>單面列印</b>。每次送貨一張。', '@page{size:A5;margin:9mm}', '<div class="a5">' + l.map(function (b) { return b._o.map(function (o) { return hOrder(b, o); }).join(''); }).join('') + '</div>');
     var x = setting()[k], z = [x.w, x.h], e = envs(l);
-    if (tooBig(z)) return page(ENVS[k] + '地址貼紙', '這個信封印表機放不進去，改印<b>地址貼紙</b>。紙張選 <b>A4</b>，單面，沿虛線剪下來貼。', '@page{size:A4;margin:10mm}.lbs{display:flex;flex-wrap:wrap}.lbs .env{position:relative;width:95mm;height:55mm;margin:0!important;padding:5mm!important;border:.2mm dashed #888;box-shadow:none!important;break-after:auto;break-inside:avoid}.lbs .fr{position:static;font-size:8pt;margin-bottom:3mm}.lbs .tn{position:static;font-size:11pt}.lbs .tn b{font-size:14pt}', '<div class="lbs">' + e.map(hEnv).join('') + '</div>');
+    if (tooBig(z)) return page(ENVS[k] + '地址貼紙', '這個信封印表機放不進去，改印<b>地址貼紙</b>。紙張選 <b>A4</b>，單面，沿虛線剪下來貼。', '@page{size:A4;margin:10mm}.lbs{display:flex;flex-wrap:wrap}.lbs .env{position:relative;width:95mm;height:55mm;margin:0!important;padding:5mm!important;border:.2mm dashed #888;box-shadow:none!important;break-after:auto;break-inside:avoid}.lbs .fr{position:static;font-size:' + 8 * x.pt / 100 + 'pt;margin-bottom:3mm' + (x.from ? '' : ';display:none') + '}.lbs .tn{position:static;font-size:' + 11 * x.pt / 100 + 'pt}.lbs .tn b{font-size:1.27em}', '<div class="lbs">' + e.map(hEnv).join('') + '</div>');
     return envPage(k, x, ENVS[k] + sub, e.map(hEnv).join(''));
   }
   function envPage(k, x, title, body) {
@@ -603,24 +620,24 @@
     var S = setting(), d = document.createElement('div'), P = [['22,11', 'DL 22×11'], ['24.1,10.5', '10 號 24.1×10.5'], ['16.2,11.4', 'C6 16.2×11.4'], ['23,12', '中式 23×12']];
     function num1(k, f, w, step) { return '<input data-k="' + k + '" data-f="' + f + '" type="number" step="' + step + '" style="width:' + w + 'px;font:inherit">'; }
     d.id = 'mk-d-sf'; d.style.cssText = 'padding:12px 16px;background:#f3f8f4;border-bottom:2px solid #2e7d4f;max-height:76vh;overflow:auto';
-    d.innerHTML = '<style>#mk-d-sf label{margin-right:14px;white-space:nowrap}#mk-d-sf .c{background:#fff;border:1px solid #cfd8d0;border-radius:8px;padding:10px 12px;margin:8px 0;display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}#mk-d-sf .l{flex:1;min-width:380px;line-height:2.3}#mk-d-sf .v{position:relative;background:#fff;border:1px solid #888;overflow:hidden}#mk-d-sf .z{position:absolute;left:0;top:0;transform-origin:0 0;color:#000;line-height:1.45}#mk-d-sf .z .fr{position:absolute;left:10mm;top:8mm}#mk-d-sf .z .tn{position:absolute;left:36%;top:40%;right:8mm}#mk-d-sf button{font:inherit;padding:4px 14px;cursor:pointer}</style>' +
+    d.innerHTML = '<style>#mk-d-sf label{margin-right:14px;white-space:nowrap}#mk-d-sf .c{background:#fff;border:1px solid #cfd8d0;border-radius:8px;padding:10px 12px;margin:8px 0;display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}#mk-d-sf .l{flex:1;min-width:380px;line-height:2.3}#mk-d-sf .v{position:relative;background:#fff;border:1px solid #888;overflow:hidden}#mk-d-sf .z{position:absolute;left:0;top:0;transform-origin:0 0;color:#000;line-height:1.45}#mk-d-sf button{font:inherit;padding:4px 14px;cursor:pointer}</style>' +
       '<b style="font-size:17px">🖨️ 列印設定</b>　只記在這台電腦，改了馬上存。' +
       Object.keys(ENVS).map(function (k) {
         return '<div class="c"><div class="l"><b>' + ENVS[k] + '</b>　<select data-s="' + k + '" style="font:inherit"><option value="">自己量</option>' + P.map(function (p) { return '<option value="' + p[0] + '">' + p[1] + ' 公分</option>'; }).join('') + '</select>　<label>寬 ' + num1(k, 'w', 60, 0.1) + '</label><label>高 ' + num1(k, 'h', 60, 0.1) + ' 公分</label><label>一批 ' + num1(k, 'n', 52, 1) + ' 個</label><br>' +
-          '<label>字往右 ' + num1(k, 'dx', 52, 1) + ' 公釐</label><label>往下 ' + num1(k, 'dy', 52, 1) + ' 公釐（往左、往上打負的）</label><label>字的大小 ' + num1(k, 'pt', 56, 5) + ' %</label><br><label><input type="checkbox" data-k="' + k + '" data-f="from"> 印寄件人（信封已經印好公司名稱就不要勾）</label><label><input type="checkbox" data-k="' + k + '" data-f="flip"> 印出來上下顛倒，轉過來</label><br><button data-t="' + k + '" style="font-weight:700">試印 1 個</button>　<button data-q="' + k + '">印表機也改成這個尺寸</button>　<span data-q1="' + k + '"></span><span data-w="' + k + '" style="color:#c62828"></span></div><div class="v" data-v="' + k + '"></div></div>';
+          '<label>字往右 ' + num1(k, 'dx', 52, 1) + ' 公釐</label><label>往下 ' + num1(k, 'dy', 52, 1) + ' 公釐（往左、往上打負的）</label><label>字的大小 ' + num1(k, 'pt', 56, 5) + ' %</label><br><label><input type="checkbox" data-k="' + k + '" data-f="from"> 印寄件人（信封已經印好公司名稱就不要勾）</label><label><input type="checkbox" data-k="' + k + '" data-f="flip"> 印出來上下顛倒，轉過來</label><br><button data-t="' + k + '" style="font-weight:700">試印 1 個</button>　<button data-q="' + k + '">設定這台電腦的印表機</button>　<span data-q1="' + k + '"></span><span data-w="' + k + '" style="color:#c62828"></span></div><div class="v" data-v="' + k + '"></div></div>';
       }).join('') +
       '<div class="c"><div class="l"><b>一次印幾張帳單</b>（0＝不分批）　<label>A4 ' + num1('a4', 'n', 56, 1) + '</label><label>A5 正本 ' + num1('a5', 'n', 56, 1) + '</label></div></div>' +
-      '<div class="c"><div style="flex:1"><b>信封印不出來，照這樣看</b><ol style="margin:4px 0;padding-left:22px"><li>列印畫面的「目的地」選「<b>' + PQ.env + '</b>」或「<b>' + PQ.big + '</b>」。選原本的 L6580，它會去紙匣拿 A4。</li><li>沒有這兩台，或買到不同尺寸的信封：上面打新的寬和高，按「<b>印表機也改成這個尺寸</b>」，下載的檔案按兩下。差 0.5 公分也要改，不然字會偏、可能印不出來。</li><li>信封直的放後面的進紙槽，短邊朝下，要印的那面朝自己，封口在背面、靠左。先放 1 個試。</li><li>印表機螢幕跳出紙張設定時，類型選「信封」，尺寸選一樣的（沒有就選使用者自訂）。不一樣它就不印。</li><li>一批先用 10 個。都很順再慢慢加，信封厚，放太多容易卡。</li></ol></div></div><div style="text-align:right"><button data-c style="font-weight:700">關閉</button></div>';
+      '<div class="c"><div style="flex:1"><b>信封印不出來，照這樣看</b><ol style="margin:4px 0;padding-left:22px"><li>列印畫面的「目的地」選「<b>' + PQ.env + '</b>」或「<b>' + PQ.big + '</b>」。選原本的 L6580，它會去紙匣拿 A4。</li><li>沒有這兩台的電腦：按上面的「<b>設定這台電腦的印表機</b>」，下載的檔案按兩下。一台電腦做一次就好。</li><li>信封跟 DL（22×11）差不到 1 公分：上面打實際的寬和高就好，印表機什麼都不用改。</li><li>差更多的（例如 C6、大信封）：打好寬和高，再按一次「設定這台電腦的印表機」；印表機螢幕的紙張設定，進紙槽的尺寸也要選一樣的，種類選普通紙。</li><li>印表機螢幕跳「紙張不符」：表示進紙槽被改成別種紙了，改回 DL、普通紙。</li><li>信封直的放後面的進紙槽，短邊朝下，要印的那面朝自己。先放 1 個試。</li><li>一批先用 10 個。都很順再慢慢加，信封厚，放太多容易卡。</li></ol></div></div><div style="text-align:right"><button data-c style="font-weight:700">關閉</button></div>';
     function show() {
       Object.keys(ENVS).forEach(function (k) {
         var x = S[k], bad = envBad(x), v = d.querySelector('[data-v="' + k + '"]'), big = !bad && tooBig([x.w, x.h]), W = x.w * 10 * 3.78, r = Math.min(330 / W, 1), sel = d.querySelector('[data-s="' + k + '"]');
         d.querySelector('[data-w="' + k + '"]').textContent = bad ? (k === 'big' && !x.w && !x.h ? '（沒有用大信封就不用填）' : bad) : big ? '這個大小印表機放不進去，會改印 A4 地址貼紙' : '';
         d.querySelector('[data-t="' + k + '"]').disabled = d.querySelector('[data-q="' + k + '"]').disabled = !!bad || big;
-        var q1 = d.querySelector('[data-q1="' + k + '"]'), same = x.pq === x.w + 'x' + x.h; q1.style.color = same ? '#2e7d4f' : '#b45f06';
-        q1.textContent = bad || big ? '' : same ? '✓ 印表機的設定檔下載過了' : x.pq ? '⚠ 尺寸改了，印表機還是 ' + x.pq.replace('x', '×') + '，請按左邊這個' : '這台電腦的印表機還沒設過這個尺寸，就按左邊這個'; sel.value = P.some(function (p) { return p[0] === x.w + ',' + x.h; }) ? x.w + ',' + x.h : '';
+        var pp = paperOf(x), dl = pp.w === 22 && pp.h === 11, q1 = d.querySelector('[data-q1="' + k + '"]'), same = x.pq === pp.w + 'x' + pp.h; q1.style.color = same ? '#2e7d4f' : '#b45f06';
+        q1.textContent = bad || big ? '' : same ? '✓ 這台電腦設好了' + (dl && pp !== x ? '，差不到 1 公分，不用再設' : '') : x.pq ? '⚠ 印表機還是 ' + x.pq.replace('x', '×') + '，請按左邊這個' : '這台電腦第一次印信封，先按左邊這個（做一次就好）'; sel.value = P.some(function (p) { return p[0] === x.w + ',' + x.h; }) ? x.w + ',' + x.h : '';
         v.style.display = bad ? 'none' : ''; if (bad) return;
         v.style.width = W * r + 'px'; v.style.height = x.h * 37.8 * r + 'px';
-        v.innerHTML = '<div class="z" style="' + evSize(x) + ';transform:scale(' + r + ')"><div class="fr" style="' + (x.from ? '' : 'display:none;') + 'font-size:' + 0.09 * x.pt + 'pt;transform:translate(' + x.dx + 'mm,' + x.dy + 'mm)">寄件人名稱<br>寄件人地址<br>電話</div><div class="tn" style="font-size:' + 0.13 * x.pt + 'pt;transform:translate(' + x.dx + 'mm,' + x.dy + 'mm)">臺中市○○區測試路 100 號<br><b style="font-size:' + 0.18 * x.pt + 'pt">客戶名稱</b><br>會計　啟</div></div>';
+        v.innerHTML = '<style>' + evText(x, '#mk-d-sf [data-v="' + k + '"] ') + '</style><div class="z" style="' + evSize(x) + ';transform:scale(' + r + ')"><div class="fr">寄件人名稱<br>寄件人地址<br>電話</div><div class="tn">臺中市○○區測試路 100 號<br><b>客戶名稱</b><br>會計　啟</div></div>';
       });
     }
     function fill() { [].forEach.call(d.querySelectorAll('[data-f]'), function (e) { var v = S[e.dataset.k][e.dataset.f]; if (e.type === 'checkbox') e.checked = v; else e.value = v; }); }
@@ -632,7 +649,7 @@
     [].forEach.call(d.querySelectorAll('[data-s]'), function (e) { e.onchange = function () { if (!e.value) return; var v = e.value.split(','), x = S[e.dataset.s]; x.w = +v[0]; x.h = +v[1]; fill(); save(); }; });
     [].forEach.call(d.querySelectorAll('[data-t]'), function (e) { e.onclick = function () { openPage(testPage(e.dataset.t, S[e.dataset.t])); }; });
     d.querySelector('[data-c]').onclick = function () { d.remove(); };
-    [].forEach.call(d.querySelectorAll('[data-q]'), function (e) { e.onclick = function () { var k = e.dataset.q, x = S[k], z = x.w + 'x' + x.h; printerFile(k, z).then(function (ok) { if (ok) { x.pq = z; save(); } }); }; });
+    [].forEach.call(d.querySelectorAll('[data-q]'), function (e) { e.onclick = function () { var k = e.dataset.q, x = S[k], pp = paperOf(x), z = pp.w + 'x' + pp.h; printerFile(k, z).then(function (ok) { if (ok) { x.pq = z; save(); } }); }; });
     fill(); show(); box.insertBefore(d, $('mk-d-body'));
   }
   $('mk-d-ps').onclick = $('mk-d-ps0').onclick = setForm;
