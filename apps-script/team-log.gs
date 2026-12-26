@@ -7,7 +7,7 @@
  * 第一次使用：函式選單選 TL_setup → 執行 → 授權。
  *   會建好：疏失記錄表格、客服交接記錄表格（原本的空白分頁）、每週盤點、
  *          人員名單、客戶名單、下拉選單設定，並設定「編輯時自動處理」和
- *          每天 08:00 寄提醒信；下午 16:00、17:00、18:00 檢查，有今天的疏失就寄（寄過就停），沒有就先問會計。
+ *          每天 08:00 寄提醒信；下午 16:00、17:00、18:00 檢查，有今天的疏失就寄（寄過就停），到 18:00 都沒有才問會計。
  *   再跑一次 TL_setup 是安全的：只會重設格式／下拉／公式，不會動已經填的資料。
  *
  * 這個檔案在 GitHub 是公開的：不要寫入信箱、客戶資料。
@@ -506,7 +506,7 @@ function TL_sortAfterApi_(ss, results) {
  * 2026-12-07 擁有者要求：拿掉 00:00；沒有要處理的事就不寄；信裡只列有事的項目（0 件的、「今天登記了哪些」都不列）。
  * 2026-12-14 擁有者要求：疏失每天都會有，週一～六哪天一筆都沒有 → 一定寄、最上面警示（08:00 查昨天；週日休息不算）。
  * 2026-12-25 擁有者要求：下午改成 16:00、17:00、18:00 各檢查一次。有今天的疏失 → 寄，當天後面就不用再查；
- *   沒有 → 只問會計是不是真的沒有。18:00 還是沒有 → 再催會計、通知擁有者，其他人照常收自己還沒結案的。週六寄擁有者這週登記情況。 */
+ *   沒有 → 先不寄（2026-12-27 擁有者要求）。18:00 還是沒有 → 問會計一次是不是真的沒有，其他人照常收自己還沒結案的。週六寄擁有者這週登記情況。 */
 
 function TL_remind() {
   try { TL_routeNow(); } catch (x) { console.error(x); }   // 還沒指派的先指派
@@ -552,7 +552,7 @@ function TL_afternoon_(now) {
   var plan = TL_afternoonPlan_(count, Utilities.formatDate(now, TL.TZ, 'u'), hm);
   if (plan.ask && !d.none) {
     d.asked++;
-    try { TL_askClerk_(ss, now, d.asked, plan.send); } catch (x) { console.error('問會計的信沒寄成功：' + x); }
+    try { TL_askClerk_(ss, now); } catch (x) { console.error('問會計的信沒寄成功：' + x); }
   }
   if (plan.send) {
     TL_sendReminder_(false, now, false);
@@ -566,12 +566,12 @@ function TL_afternoon_(now) {
   }
 }
 
-// 要做什麼：ask 問會計、send 寄提醒信（當天結束）、week 寄這週登記情況。weekday：1～7（7＝週日）
+// 要做什麼：ask 問會計（只有 18:00 那次還是沒有才問；16:00、17:00 沒有就先不寄，2026-12-27 擁有者要求）、send 寄提醒信（當天結束）、week 寄這週登記情況。weekday：1～7（7＝週日）
 function TL_afternoonPlan_(count, weekday, hm) {
   var last = hm >= '17:30'; // 觸發器前後會差 15 分鐘，18:00 那次可能提早
   var off = weekday === '7';
   var send = count > 0 || off || last;
-  return { ask: count === 0 && !off, send: send, week: send && weekday === '6' };
+  return { ask: count === 0 && !off && last, send: send, week: send && weekday === '6' };
 }
 
 /* ---------- 讀會計的回信（2026-12-25 擁有者要求） ----------
@@ -707,20 +707,20 @@ function TL_sendAdded_(ss, key, rows) {
   });
 }
 
-function TL_askClerk_(ss, now, times, last) {
+function TL_askClerk_(ss, now) {
   var to = TL_mailsOf_(TL_people_(ss), TL_deptOwners_(ss)['會計']);
   if (!to.length) { console.warn('會計沒有信箱可以寄'); return; }
   var md = Utilities.formatDate(now, TL.TZ, 'M/d');
   var b = TL_mailBody_([
     { title: '⚠️ 今天 ' + md + ' 到現在一筆疏失都沒有登記', items: ['請直接按「回覆」回這封信，系統會自動讀，不用再另外通知誰。'] },
     { title: '✏️ 有疏失：一行寫一件', items: ['例如：中山醫院，少送高麗菜 2 顆', '系統會幫你登記到疏失記錄表格，並寄給負責的人。已經自己登記到表格的，就不用回信。'] },
-    { title: '⚪ 真的沒有：回「今天沒有疏失」', items: ['今天就不會再問。'] },
+    { title: '⚪ 真的沒有：回「今天沒有疏失」', items: ['系統會記下來今天是真的沒有。'] },
     { title: '⏱️ 回信後多久會處理', items: [
       '下午 4 點到晚上 10 點之間，大約 15 分鐘內會讀到；更晚回的，隔天早上 8 點處理。',
       '請回這一封，另外寫新的信系統讀不到。',
-      last ? '這是今天最後一次提醒，' + (TL_ownerOff_(now) ? '老闆明天早上會看到今天沒有登記。' : '已經通知老闆今天沒有登記。') : '下一個整點還沒有登記也沒有回信，會再提醒一次（最晚到 18:00）。'] }
-  ], TL_errLink_(ss), { title: '📋 今天真的沒有疏失嗎？', sub: md + '｜第 ' + times + ' 次提醒', now: now });
-  MailApp.sendEmail({ to: to.join(','), subject: '【記錄表】' + md + ' 今天真的沒有疏失嗎？請確認' + (times > 1 ? '（第 ' + times + ' 次）' : ''),
+      '下午 4 點、5 點、6 點都查過了，今天只會問這一次。' + (TL_ownerOff_(now) ? '老闆明天早上會看到今天沒有登記。' : '已經通知老闆今天沒有登記。')] }
+  ], TL_errLink_(ss), { title: '📋 今天真的沒有疏失嗎？', sub: md, now: now });
+  MailApp.sendEmail({ to: to.join(','), subject: '【記錄表】' + md + ' 今天真的沒有疏失嗎？請確認',
     body: b.text, htmlBody: b.html, name: '記錄表提醒' });
 }
 
