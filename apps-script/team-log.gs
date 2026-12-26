@@ -718,7 +718,7 @@ function TL_askClerk_(ss, now, times, last) {
     { title: '⏱️ 回信後多久會處理', items: [
       '下午 4 點到晚上 10 點之間，大約 15 分鐘內會讀到；更晚回的，隔天早上 8 點處理。',
       '請回這一封，另外寫新的信系統讀不到。',
-      last ? '這是今天最後一次提醒，已經通知老闆今天沒有登記。' : '下一個整點還沒有登記也沒有回信，會再提醒一次（最晚到 18:00）。'] }
+      last ? '這是今天最後一次提醒，' + (TL_ownerOff_(now) ? '老闆明天早上會看到今天沒有登記。' : '已經通知老闆今天沒有登記。') : '下一個整點還沒有登記也沒有回信，會再提醒一次（最晚到 18:00）。'] }
   ], TL_errLink_(ss), { title: '📋 今天真的沒有疏失嗎？', sub: md + '｜第 ' + times + ' 次提醒', now: now });
   MailApp.sendEmail({ to: to.join(','), subject: '【記錄表】' + md + ' 今天真的沒有疏失嗎？請確認' + (times > 1 ? '（第 ' + times + ' 次）' : ''),
     body: b.text, htmlBody: b.html, name: '記錄表提醒' });
