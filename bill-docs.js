@@ -10,8 +10,8 @@
   var PRICE_API = 'https://script.google.com/macros/s/AKfycbwkph6A7dMEcndMv1WhczRhX0O0EIbZ3XPCgC4DUuAjybAHYP9zRkVJ9c_BN6jWUexW/exec';
   var KEY_STORE = 'mk-price-key', LS_ORDER = 'defaultOrderFilterData', LS_BILL = 'bill-filter', LS_DONE = 'mk-bill-printed', LS_FARM = 'mk-farmer';
   /* 信封每次買的尺寸不一樣（2026-12-25 會計說的）：量了再填，記在這台電腦，單位公分。
-   * 要放正本或明細的用大信封，其他用小信封。A4 印表機吃不下的（短邊超過 21.5 或長邊超過 35.5 公分）改印地址貼紙。 */
-  var LS_ENV = 'mk-env-cm', ENVS = { env: '小信封', big: '大信封' };
+   * 大小信封 2026-12-26 合成一種（會計說的），自己填尺寸，紙張怎麼送由程式判斷。印表機吃不下的（短邊超過 21.5 或長邊超過 35.5 公分）改印地址貼紙。 */
+  var LS_ENV = 'mk-env-cm', LS_SET = 'mk-print-set', ENVS = { env: '信封' };
   if (!/super-marco\.com$/.test(location.hostname)) { alert('請在馬可供應商後台的頁面上使用。'); return; }
   var cs = document.currentScript && document.currentScript.src;
   var BASE = window.__MK_BASE || (cs ? cs.replace(/[^\/]*(\?.*)?$/, '') : 'https://david840822-create.github.io/marco-tools/');
@@ -240,53 +240,145 @@
   }
   function hDetail(b) { return '<section class="pg"><div class="hd"><h1>' + esc(nameOf(b)) + '　送貨明細</h1><div>' + periodText(b) + '</div></div><div class="cols">' + b._o.map(function (o) { return hOrder(b, o); }).join('') + '</div></section>'; }
   function hReceipt(b) {
-    var s = sup(b), n = Math.round(yuan(b.amount)), bz = b.buyer && b.buyer.businessNo;
+    var w = farm(), n = Math.round(yuan(b.amount)), bz = b.buyer && b.buyer.businessNo;
     function line(t, v) { return '<tr><th>' + t + '</th><td>' + (v || '&nbsp;') + '</td></tr>'; }
     return '<section class="pg rc"><h1>' + '收　據' + '</h1><div class="rd">中華民國　　　年　　　月　　　日</div><table>' +
       line('買受人', esc((b.buyer && b.buyer.name) || nameOf(b)) + (bz ? '（統編 ' + esc(bz) + '）' : '')) + line('品名', '農產品及食材') + line('送貨期間', periodText(b)) +
       line('金額', '<b>NT$ ' + n.toLocaleString('en-US') + '</b>') + line('金額大寫', '<b>新臺幣 ' + capital(n) + ' 元整</b>') +
-      (line('收款單位', esc(s.name) + (s.no ? '（統編 ' + esc(s.no) + '）' : '')) + line('地址', esc(s.addr)) + line('蓋章', '<br><br><br>')) + '</table><div class="ft">帳單編號 ' + esc(b.billNo) + '</div></section>';
+      (line('收款單位', esc(w.name)) + line('地址', esc(w.addr)) + line('蓋章', '<div class="sl">' + hSeal(w) + '</div>')) + '</table><div class="ft">帳單編號 ' + esc(b.billNo) + '</div></section>';
   }
-  /* ---------- 農民收據：照紙本樣式（農(漁)民出售農(漁)產物收據） ----------
-   * 出售人姓名、住址、身分證字號是個資，不寫進這個公開的專案：按「農民收據設定」輸入，只存在那台電腦。 */
+  /* ---------- 農民收據：照會計用的「農民收據_金額自動轉換.xlsx」一格一格排 ----------
+   * 收款人（出售人）的姓名、住址、身分證字號、印章圖是個資，不寫進這個公開的專案：按「收據的收款人設定」選那個 Excel 帶入，只存在那台電腦。 */
   /*FARM*/
   function monthEnd(month) { var d = new Date(+month.slice(0, 4), +month.slice(5, 7), 0); return [d.getFullYear() - 1911, d.getMonth() + 1, d.getDate()]; }
-  function hSeal(name) { // 方章：姓在右邊，名在左邊
-    var n = Array.from(name), one = n[0] || '', rest = n.slice(1), k = Math.max(rest.length, 1);
-    function t(c, x, y, h) { return '<text x="' + x + '" y="' + y + '" font-size="38" text-anchor="middle" dominant-baseline="central"' + (h > 60 ? ' transform="translate(0 ' + y + ') scale(1 1.75) translate(0 ' + -y + ')"' : '') + '>' + esc(c) + '</text>'; }
-    return '<svg class="seal" viewBox="0 0 100 100"><rect x="3" y="3" width="94" height="94" rx="5" fill="none" stroke="#c4161c" stroke-width="5"/><g fill="#c4161c" font-family="DFKai-SB,BiauKai,標楷體,serif" font-weight="700">' +
-      t(one, 71, 50, 88) + rest.map(function (c, i) { return t(c, 29, 6 + 88 / k * (i + .5), 88 / k); }).join('') + '</g></svg>';
+  function hSeal(w) { // 有印章圖就用圖，沒有就用姓名畫一個橫的紅框章
+    if (/^data:image\/(png|jpeg);base64,/.test(w.seal || '')) return '<img class="seal" src="' + esc(w.seal) + '">';
+    var n = Array.from(w.name || ''), wd = 50 * Math.max(n.length, 1) + 20;
+    return '<svg class="seal" viewBox="0 0 ' + wd + ' 70"><rect x="3" y="3" width="' + (wd - 6) + '" height="64" fill="none" stroke="#e00" stroke-width="6"/><g fill="#e00" font-family="DFKai-SB,BiauKai,標楷體,serif" font-weight="700" font-size="44">' +
+      n.map(function (c, i) { return '<text x="' + (35 + 50 * i) + '" y="36" text-anchor="middle" dominant-baseline="central">' + esc(c) + '</text>'; }).join('') + '</g></svg>';
   }
   function hFarmer(f, amount, month, ref) {
-    var n = Math.round(amount), d = monthEnd(month), wan = Math.floor(n / 10000), low = n % 10000;
-    function u(v, t) { return '<b>' + (v ? capital(v) : '零') + '</b><i>' + t + '</i>'; }
-    var blank = '<tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>';
-    return '<section class="pg fm"><div class="fbox"><div class="ftop"><table class="tax"><tr><th>營利事業<br>統一編號</th>' + '<td></td>'.repeat(8) + '</tr></table><div class="ttl"><h1>農(漁)民出售農(漁)產物收據</h1><div>中華民國 <b>' + d[0] + '</b> 年 <b>' + d[1] + '</b> 月 <b>' + d[2] + '</b> 日</div></div></div>' +
-      '<table class="who"><tr><th>購貨商號名稱</th><td></td><th class="ad">地址</th><td></td></tr></table>' +
-      '<table class="it"><colgroup><col style="width:26%"><col style="width:9%"><col style="width:11%"><col style="width:4%"><col style="width:17%"><col style="width:4%"><col></colgroup><tr><th>品　　名</th><th>數量</th><th colspan="2">單　價</th><th colspan="2">金　額</th><th>購貨商號印章</th></tr>' +
-      '<tr><td>青菜一批</td><td></td><td></td><td></td><td class="r">' + n.toLocaleString('en-US') + '</td><td></td><td rowspan="5"></td></tr>' + blank.repeat(4) + '</table>' +
-      '<div class="cap"><span>合計新臺幣（中文大寫）</span>' + u(wan, '萬') + u(Math.floor(low / 1000), '仟') + u(Math.floor(low / 100) % 10, '佰') + u(Math.floor(low / 10) % 10, '拾') + u(low % 10, '元') + '<i>整</i></div>' +
-      '<table class="off"><tr><th rowspan="2">此欄由稽徵機關填寫</th><th>收入金額</th><th>必要費用額</th><th>所得稅</th><th>稅籍號碼</th></tr><tr><td></td><td></td><td></td><td></td></tr></table>' +
-      '<div class="sg"><div>農(漁)民<br>姓　　名</div>' + hSeal(f.name) + '<div class="ad2"><div><span>住　　址</span><b>' + esc(f.addr) + '</b></div><div><span>國民身分證<br>統一號碼</span><b>' + esc(f.id) + '</b></div></div></div></div>' +
+    var n = Math.round(amount), d = monthEnd(month);
+    function row(h, c) { return '<tr style="height:' + h + 'mm">' + c + '</tr>'; }
+    function td(t, cs, x) { return '<td' + (cs > 1 ? ' colspan="' + cs + '"' : '') + (x || '') + '>' + (t || '') + '</td>'; }
+    var r = row(7.6, td('農(漁)民出售農(漁)產物收據', 9, ' class="t"')) +
+      row(8.1, td('營利事業<br>統一編號', 3) + td('中華民國 ' + d[0] + ' 年 ' + d[1] + ' 月 ' + d[2] + ' 日', 6, ' class="m"')) +
+      row(9.2, td('購貨商號名稱', 3) + td('', 3) + td('地址') + td('', 2)) +
+      row(7.6, td('品名', 2) + td('數量') + td('單價') + td('金額', 2) + td('購貨商號印章', 3)) +
+      row(7.6, td('青菜乙批', 2) + td('') + td('') + td('$' + n.toLocaleString('en-US') + '.00', 2, ' class="m"') + td('', 3, ' rowspan="6"'));
+    for (var i = 0; i < 5; i++) r += row(7.6, td('', 2) + td('') + td('') + td('', 2));
+    r += row(7.6, td('合計新臺幣(中文大寫)　' + capital(n) + '元整', 9, ' class="l"')) +
+      row(7.6, td('此欄由稽征機關填寫', 2, ' rowspan="2"') + td('收入金額', 2) + td('必要費用額', 2) + td('所得稅') + td('稅籍號碼', 2)) + row(11.2, td('', 2) + td('', 2) + td('') + td('', 2)) +
+      row(11, td('農(漁)民<br>姓名') + td('蓋章住址', 2) + td('縣市') + td('鄉鎮區<br>街路') + td('村里巷弄') + td('鄰號') + td('國民身分證統一號碼', 2, ' class="s"')) +
+      row(10.6, td(hSeal(f), 1, ' class="sl"') + td(esc(f.addr), 6) + td(esc(f.id), 2));
+    return '<section class="pg fm"><table><colgroup>' + [13.4, 9.7, 10.6, 10.5, 8.3, 10.6, 17.2, 11.1, 8.6].map(function (x) { return '<col style="width:' + x + '%">'; }).join('') + '</colgroup><tbody>' + r + '</tbody></table>' +
       (ref ? '<div class="cut">對帳用，寄出前可剪掉：' + esc(ref) + '</div>' : '') + '</section>';
   }
-  var FARM_CSS = '.fm{font-family:DFKai-SB,BiauKai,標楷體,serif}.fbox{padding:1mm 0 3mm}.fm table{border-collapse:collapse;width:100%}.fm th,.fm td{border:.3mm solid #000;font-weight:400;text-align:center;padding:1mm;font-size:12pt}.ftop{display:flex;gap:6mm;align-items:center;margin-bottom:2mm}.fm .tax{width:56mm;flex:none}.fm .tax th{font-size:10pt;line-height:1.2;width:22mm}.ttl{flex:1;text-align:center}.fm h1{font-size:18pt;font-weight:400;letter-spacing:.5mm}.ttl div{font-size:12pt;margin-top:1mm}' +
-    '.fm .who td{width:33%;height:9mm}.fm .who th{width:30mm}.fm .who .ad{width:16mm}.fm .it td{height:8mm;border-top:0}.fm .it th{border-top:0}.fm .it td:first-child{text-align:left;padding-left:3mm}.fm .it td.r{text-align:right;font-size:13pt}.cap{display:flex;justify-content:space-between;align-items:baseline;border:.3mm solid #000;border-top:0;padding:2.5mm 3mm;font-size:12pt}.cap b{font-size:15pt;margin-left:auto}.cap i{font-style:normal;margin-left:2mm}' +
-    '.fm .off th{border-top:0;font-size:11pt}.fm .off td{height:8mm}.sg{display:flex;align-items:center;gap:3mm;margin-top:3mm;font-size:11pt;line-height:1.3}.seal{width:19mm;height:19mm;flex:none}.ad2{margin-left:auto}.ad2>div{display:flex;align-items:center;gap:3mm;margin:1mm 0}.ad2 span{width:22mm}.ad2 b{font-size:13pt;letter-spacing:.2mm}.cut{border-top:.2mm dashed #888;margin-top:4mm;padding-top:1mm;font:8pt sans-serif;color:#555}';
+  var FARM_CSS = '.fm{font-family:DFKai-SB,BiauKai,標楷體,serif}.fm table{border-collapse:collapse;width:100%;table-layout:fixed}.fm td{border:.4mm solid #000;font-weight:700;text-align:center;vertical-align:middle;padding:0 1mm;font-size:11pt;line-height:1.15}.fm .t{font-size:16pt}.fm .m{font-size:12pt}.fm .s{font-size:10pt}.fm .l{text-align:left;font-size:12pt}.seal{display:block;margin:0 auto;max-width:100%;max-height:9.6mm}.fm .sl{padding:.3mm}.rc .sl{padding:2mm 0}.rc .seal{margin:0;max-height:16mm}' +
+    '.cut{border-top:.2mm dashed #888;margin-top:4mm;padding-top:1mm;font:8pt sans-serif;color:#555}';
   /*/FARM*/
   function farm() { try { return JSON.parse(localStorage.getItem(LS_FARM)) || {}; } catch (e) { return {}; } }
-  function farmOk() { var f = farm(); return !!(f.name && f.addr && f.id); }
-  function hEnv(b) {
-    var s = sup(b), who = b.buyerContactName || '';
-    return '<section class="env"><div class="fr">' + esc(s.name) + '<br>' + esc(s.addr) + '<br>' + esc(s.tel) + '</div><div class="tn"><div>' + esc(mailOf(b)) + '</div><b>' + esc(nameOf(b)) + '</b><div>' + esc(who && norm(who) !== norm(nameOf(b)) ? who + '　啟' : '會計　啟') + '</div></div></section>';
+  function farmOk() { var f = farm(); return !!(f.name && f.addr && f.id && (f.seal || f.noSeal)); } // 以前設定過、還沒有印章圖的，要再選一次 Excel
+  /* 從會計的農民收據 Excel 帶入住址、身分證字號、印章圖。檔案只在這台電腦裡讀，不會傳出去 */
+  async function unzip(d) {
+    try { return new Uint8Array(await new Response(new Blob([d]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()); } catch (e) { throw new Error('檔案壞了，請重新存一次再選'); }
   }
+  async function readFarmFile(buf) {
+    var u = new Uint8Array(buf), v = new DataView(buf), e = u.length - 22, out = {}, D = new TextDecoder();
+    while (e >= 0 && v.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error('這不是 Excel 檔（.xlsx）');
+    for (var i = 0, p = v.getUint32(e + 16, true), n = v.getUint16(e + 10, true); i < n; i++) {
+      var nl = v.getUint16(p + 28, true), nm = D.decode(u.subarray(p + 46, p + 46 + nl)), o = v.getUint32(p + 42, true), size = v.getUint32(p + 20, true), how = v.getUint16(p + 10, true);
+      if (/^xl\/(sharedStrings\.xml|worksheets\/[^\/]+\.xml|media\/[^\/]+\.(png|jpe?g))$/i.test(nm)) {
+        var s = o + 30 + v.getUint16(o + 26, true) + v.getUint16(o + 28, true), d = u.slice(s, s + size);
+        out[nm] = how ? await unzip(d) : d;
+      }
+      p += 46 + nl + v.getUint16(p + 30, true) + v.getUint16(p + 32, true);
+    }
+    var txt = Object.keys(out).filter(function (k) { return /xml$/.test(k); }).map(function (k) { return D.decode(out[k]); }).join('');
+    var all = (txt.match(/<(si|is)>[\s\S]*?<\/\1>/g) || []).map(function (x) { return x.replace(/<rPh[\s\S]*?<\/rPh>/g, '').replace(/<[^>]*>/g, '').normalize('NFKC').replace(/\s/g, ''); }), r = { miss: [] }; // 一格一段，格子裡有分段格式的合起來
+    r.id = all.filter(function (x) { return idOk(x.toUpperCase()); })[0] || '';
+    var ad = all.filter(function (x, i) { return /^.{1,3}[縣市].+\d.*號/.test(x) && all.indexOf(x) === i; }); r.addr = ad.length === 1 ? ad[0] : '';
+    if (!r.addr) r.miss.push(ad.length ? '住址（檔案裡有 ' + ad.length + ' 個，請自己打）' : '住址（請自己打）'); if (!r.id) r.miss.push('身分證字號（請自己打）');
+    var pic = Object.keys(out).filter(function (k) { return /media/.test(k); });
+    if (pic.length === 1 && out[pic[0]].length < 300000) { var b = ''; out[pic[0]].forEach(function (c) { b += String.fromCharCode(c); }); r.seal = 'data:image/' + (/png$/i.test(pic[0]) ? 'png' : 'jpeg') + ';base64,' + btoa(b); }
+    else r.miss.push(pic.length > 1 ? '印章（檔案裡有 ' + pic.length + ' 張圖，不知道是哪一張）' : pic.length ? '印章（圖太大）' : '印章（檔案裡沒有圖）');
+    if (!r.id && !r.addr && !r.seal) throw new Error('這個檔案裡找不到住址、身分證字號和印章');
+    return r;
+  }
+  /* 信封的寄件人抬頭：客戶資料有寫跟哪一家公司合作（co）就用那一家，沒有就用帳單上的供應商 */
+  var CO = { '擎燁': { name: '擎燁有限公司', addr: '臺中市大雅區民生路一段202號' } };
+  function sender(b) { return Object.assign({}, sup(b), CO[b._c && b._c.co]); }
+  function hEnv(b, x) {
+    var s = sender(b), who = b.buyerContactName || '';
+    return envBox([s.name, s.addr, s.tel], mailOf(b), nameOf(b), who && norm(who) !== norm(nameOf(b)) ? who + '　啟' : '會計　啟', x);
+  }
+  function envBox(from, addr, name, who, x, more) {
+    if (x && x.v) { // 直式信封：地址在右、收件人在紅框裡、寄件人在左下；地址開頭有郵遞區號就填進格子
+      var z = /^\s*(\d{3}(?:\d{2,3})?)(?=\s*[^\d\s]{1,2}[縣市])/.exec(addr || ''), d = z ? z[1] : ''; if (z) addr = addr.slice(z[0].length).trim();
+      return '<section class="env"><div class="ev">' + d.split('').map(function (c, i) { return '<i class="zp" style="left:' + [47.6, 54.6, 61.7, 70.6, 77.6, 84.6][i] + '%">' + c + '</i>'; }).join('') + '<div class="va">' + vt(addr) + '</div><div class="tn vn"><b style="letter-spacing:' + (name.length < 7 ? .45 : name.length < 11 ? .2 : .04) + 'em">' + vt(name) + '</b><span>' + vt(who) + '</span></div><div class="fr vf">' + from.map(vt).join('<br>') + '</div>' + (more || '') + '</div></section>';
+    }
+    return '<section class="env"><div class="ev"><div class="fr">' + from.map(esc).join('<br>') + '</div><div class="tn"><div>' + esc(addr) + '</div><b>' + esc(name) + '</b><div>' + esc(who) + '</div></div></div></section>';
+  }
+  function vt(t) { return esc(t).replace(/&#?\w+;|\d+/g, function (n) { return n[0] === '&' ? n : '<span style="' + (n.length < 4 ? 'text-combine-upright:all' : 'text-orientation:upright') + '">' + n + '</span>'; }); } // 直寫時數字站直
+  /* ---------- 列印設定（只記在這台電腦） ---------- */
+  function setting() {
+    var v = {}, old = {}, D = { env: { w: 22, h: 11 }, a4: {}, a5: {} };
+    try { v = JSON.parse(localStorage.getItem(LS_SET)) || {}; } catch (e) {}
+    try { old = JSON.parse(localStorage.getItem(LS_ENV)) || {}; } catch (e) {} // 以前只記尺寸的
+    if (v.env && v.env.pq && v.env.pn !== 1) delete v.env.pq; // 以前裝的是「L6580 小信封」，要重裝一次
+    Object.keys(D).forEach(function (k) {
+      if (ENVS[k]) { if (old[k] && !v[k]) D[k] = { w: old[k][0], h: old[k][1] }; D[k] = Object.assign({ v: true, n: 10, dx: 0, dy: 0, pt: 100, flip: false, from: true }, D[k]); } else D[k].n = 0;
+      if (k === 'env' && v[k] && v[k].v === undefined) { v[k].dx = v[k].dy = 0; v[k].flip = false; } // 舊設定是照橫式調的，直式不能套
+      D[k] = Object.assign(D[k], v[k]);
+    });
+    return D;
+  }
+  /* 信封直的進紙（短邊先進），所以紙是直的、字轉 90 度。x 的尺寸用公分 */
+  function paperOf(x) { // 直式的寬高填反也可以；跟 DL 差 1 公分內一律當 DL 送
+    if (x.v && x.w < x.h) x = Object.assign({}, x, { w: x.h, h: x.w });
+    return Math.abs(x.w - 22) <= 1 && Math.abs(x.h - 11) <= 1 ? Object.assign({}, x, { w: 22, h: 11 }) : x; }
+  function envCss(x0) {
+    var x = paperOf(x0), W = Math.round(Math.max(x.w, x.h) * 100) / 10, H = Math.round(Math.min(x.w, x.h) * 100) / 10, r = x.v ? (x.flip ? 'translate(' + H + 'mm,' + W + 'mm) rotate(180deg)' : 'none') : x.w >= x.h ? (x.flip ? 'rotate(-90deg) translateX(-' + W + 'mm)' : 'rotate(90deg) translateY(-' + H + 'mm)') : x.flip ? 'translate(' + H + 'mm,' + W + 'mm) rotate(180deg)' : 'none';
+    return '@page{size:' + H + 'mm ' + W + 'mm;margin:0}.env{width:' + H + 'mm;height:' + (W - 0.5) + 'mm;max-width:none!important;padding:0!important;color:#000}.ev{position:absolute;left:0;top:0;transform-origin:0 0;transform:' + r + ';' + evSize(x) + '}' + evText(x);
+  }
+  function evSize(x) { var a = x.w * 10, b = x.h * 10; if (x.v) { b = Math.max(x.w, x.h) * 10; a = Math.min(x.w, x.h) * 10; } return 'width:' + a + 'mm;height:' + b + 'mm'; }
+  function evText(x, a) { // a＝選擇器前綴。字的大小用 em，太長時整塊縮小才不會被切掉
+    a = a || ''; var z = x.pt / 100, off = 'margin:' + x.dy + 'mm 0 0 ' + x.dx + 'mm;';
+    // 直式的位置照 2026-12-26 擁有者拍的信封量的（紅框：左 34.5%、寬 29%、上 24%、下 92%；左上是郵票和掛號欄，左下角是寄件人郵遞區號，都要避開）
+    if (x.v) return a + '.va,' + a + '.vn,' + a + '.vf{position:absolute;writing-mode:vertical-rl;line-height:1.25;' + off + '}' + a + '.va{left:64.5%;top:26%;width:21%;height:64%;font-size:' + 21 * z + 'pt;letter-spacing:.12em}' + a + '.vn{left:35.5%;top:27%;width:27%;height:62%;font-size:' + 20 * z + 'pt;display:flex;flex-direction:row;align-items:center;justify-content:space-between}' + a + '.vn b{font-size:1.7em;min-height:0}' + a + '.vn span{white-space:nowrap;flex:none;letter-spacing:.15em}' + a + '.vf{left:4%;top:45%;width:29%;height:45%;font-size:' + 14 * z + 'pt' + (x.from ? '' : ';display:none') + '}' + a + '.zp{position:absolute;top:15.2%;transform:translate(-50%,-50%);font:' + 17 * z + 'pt Arial;' + off + '}';
+    return a + '.fr{position:absolute;left:' + (10 + x.dx) + 'mm;top:' + (8 + x.dy) + 'mm;font-size:' + 9 * z + 'pt' + (x.from ? '' : ';display:none') + '}' + a + '.tn{position:absolute;left:calc(36% + ' + x.dx + 'mm);top:calc(40% + ' + x.dy + 'mm);right:6mm;font-size:' + 13 * z + 'pt}' + a + '.tn b{font-size:1.385em}';
+  }
+  /* 地址或名稱太長：在列印頁自己縮小字，還是放不下的寫在最上面 */
+  function fitText() {
+    var bad = []; [].forEach.call(document.querySelectorAll('.va,.vn,.vf'), function (t) {
+      var f = parseFloat(getComputedStyle(t).fontSize), min = f * 0.45; if (!t.clientWidth) return;
+      function over() { return t.scrollWidth > t.clientWidth + 1 || t.scrollHeight > t.clientHeight + 1; }
+      while (over() && f > min) { f *= 0.95; t.style.fontSize = f + 'px'; }
+      var n = t.parentNode.querySelector('b').textContent; var g = document.createRange(), e = t.parentNode.getBoundingClientRect(); g.selectNodeContents(t); var q = g.getBoundingClientRect(); if ((over() || q.left < e.left - 1 || q.right > e.right + 1 || q.top < e.top - 1 || q.bottom > e.bottom + 1) && bad.indexOf(n) < 0) bad.push(n);
+    });
+    [].forEach.call(document.querySelectorAll('.env'), function (e) {
+      if (e.querySelector('.vn')) return;
+      var t = e.querySelector('.tn'), ev = e.querySelector('.ev'), lb = getComputedStyle(t).position === 'static', f = parseFloat(getComputedStyle(t).fontSize), min = f * 0.45;
+      function over() { return lb ? e.scrollHeight > e.clientHeight + 1 : t.offsetTop + t.scrollHeight > ev.clientHeight - 11 || t.scrollWidth > t.clientWidth + 1; }
+      while (over() && f > min) { f *= 0.95; t.style.fontSize = f + 'px'; }
+      if (over()) bad.push(t.querySelector('b').textContent);
+    });
+    if (bad.length) { var d = document.createElement('div'); d.style.cssText = 'color:#c62828;font-weight:700'; d.textContent = '⚠ 字太多，這幾家會被切掉，請把字調小或往左、往上移：' + bad.join('、'); document.getElementById('bar').appendChild(d); }
+  }
+  function envBad(x) { // 印表機放不進去的尺寸（L6580 驅動程式：短邊 6.4～21.5、長邊至少 12.7 公分）
+    if (!(x.w > 0 && x.h > 0)) return '還沒填寬和高';
+    var a = Math.min(x.w, x.h), b = Math.max(x.w, x.h);
+    return a < 6.4 || b < 12.7 ? '太小，印表機吃不進去（短邊至少 6.4、長邊至少 12.7 公分）' : '';
+  }
+  var PQ = { env: 'L6580 信封' };
   var CSS = '*{box-sizing:border-box}body{margin:0;font:11pt/1.45 "Noto Sans TC","Microsoft JhengHei",sans-serif;color:#000;background:#fff}h1{font-size:17pt;margin:0}table{width:100%;border-collapse:collapse}th,td{padding:1.1mm 1.5mm;text-align:left;border-bottom:.2mm solid #999}thead{display:table-header-group}tr{break-inside:avoid}.r{text-align:right;font-variant-numeric:tabular-nums}.pg{break-after:page;padding:0 .6mm}.pg:last-child{break-after:auto}' +
     '.hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:.5mm solid #000;padding-bottom:2mm;margin-bottom:3mm}.to{display:flex;justify-content:space-between;gap:8mm;margin-bottom:3mm}.to b{font-size:15pt}.to div{text-align:right}.sum{display:flex;gap:10mm;border:.3mm solid #000;padding:2.5mm 4mm;margin-bottom:4mm}.sum small{display:block}.sum b{font-size:15pt}.tt td{font-weight:700;border-top:.4mm solid #000}.ft{margin-top:4mm;font-size:9pt}' +
     '.bl tbody td{padding:.4mm 1.5mm;font-size:10.5pt}.cols{columns:2;column-gap:7mm;font-size:9pt}.od{break-inside:avoid;margin-bottom:4mm;border:.2mm solid #666;padding:1.5mm}.od th,.od td{padding:.5mm 1mm}.oh{display:flex;gap:3mm;align-items:baseline}.oh b{font-size:11pt}.nm{display:none}.ot{text-align:right;padding-top:1mm}.cm{font-weight:700}' +
     '.rc h1{text-align:center;font-size:22pt;letter-spacing:2mm}.rd{text-align:right;margin:4mm 0}.rc table{border:.4mm solid #000}.rc th{width:36mm;border-right:.2mm solid #999}.rc th,.rc td{padding:3mm;font-size:13pt}' +
     '.a5 .od{border:0;padding:0;margin:0;break-inside:auto;break-after:page;font-size:11pt}.a5 .od:last-child{break-after:auto}.a5 .nm{display:inline;font-weight:700}.a5 .od td,.a5 .od th{padding:1mm}.env{position:relative;overflow:hidden;break-after:page}.env:last-child{break-after:auto}.fr{position:absolute;left:10mm;top:8mm;font-size:9pt}.tn{position:absolute;left:36%;top:40%;right:8mm;font-size:13pt}.tn b{font-size:18pt}' +
     '#bar{position:sticky;top:0;background:#e8f5e9;border-bottom:2px solid #2e7d4f;padding:10px 16px;font-size:12pt;z-index:9}#bar button{font:700 13pt "Microsoft JhengHei";padding:6px 20px;background:#2e7d4f;color:#fff;border:0;border-radius:6px;cursor:pointer}@media print{#bar{display:none}}@media screen{.pg,.a5 .od,.env{margin:8mm auto;padding:12mm;box-shadow:0 0 6px #aaa;max-width:210mm}}';
-  function page(title, tip, rule, body) { return '<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + CSS + FARM_CSS + rule + '</style></head><body><div id="bar"><button onclick="print()">列印</button>　' + tip + '</div>' + body + '</body></html>'; }
+  function page(title, tip, rule, body) { return '<!doctype html><html lang="zh-Hant"><head><meta charset="utf-8"><title>' + esc(title) + '</title><style>' + CSS + FARM_CSS + rule + '</style></head><body><div id="bar"><button onclick="print()">列印</button>　' + tip + '</div>' + body + (/class="env"/.test(body) ? '<script>(' + fitText + ')()<\/script>' : '') + '</body></html>'; }
 
   /* ---------- 給客人的明細 Excel：訂單清單＋訂單內容合成一張 ---------- */
   function sheetRows(b) {
@@ -400,26 +492,19 @@
   var box = document.createElement('div'); box.id = 'mk-bd';
   box.style.cssText = 'position:fixed;inset:3vh 3vw;z-index:2147483647;background:#fff;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 40px rgba(0,0,0,.3);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;display:flex;flex-direction:column;';
   box.innerHTML = '<style>#mk-bd td,#mk-bd th{padding:5px 8px;border-bottom:1px solid #eee;text-align:left}#mk-bd th{position:sticky;top:0;background:#f3f6f4}#mk-bd table{border-collapse:collapse;width:100%}#mk-bd .go{font:700 15px "Microsoft JhengHei";padding:8px 14px;border:0;border-radius:8px;background:#2e7d4f;color:#fff;cursor:pointer}#mk-bd .go:disabled{background:#aaa}#mk-bd input[type=checkbox]{width:18px;height:18px}</style>' +
-    '<div style="display:flex;align-items:center;gap:12px;background:#2e7d4f;color:#fff;padding:8px 14px"><b style="font-size:17px">🖨️ 月結文件</b><label>帳款月份 <input id="mk-d-m" type="month" style="font:inherit;color:#222;background:#fff;border:0;border-radius:4px;padding:1px 4px"></label><button id="mk-d-run" style="font:inherit;padding:1px 12px;cursor:pointer">讀取帳單</button><span style="flex:1"></span><button id="mk-d-x" style="background:none;border:0;color:#fff;font-size:20px;cursor:pointer">✕</button></div>' +
+    '<div style="display:flex;align-items:center;gap:12px;background:#2e7d4f;color:#fff;padding:8px 14px"><b style="font-size:17px">🖨️ 月結文件</b><label>帳款月份 <input id="mk-d-m" type="month" style="font:inherit;color:#222;background:#fff;border:0;border-radius:4px;padding:1px 4px"></label><button id="mk-d-run" style="font:inherit;padding:1px 12px;cursor:pointer">讀取帳單</button><span style="flex:1"></span><button id="mk-d-ps0" style="font:inherit;padding:1px 12px;cursor:pointer">🖨️ 列印設定</button><button id="mk-d-x" style="background:none;border:0;color:#fff;font-size:20px;cursor:pointer">✕</button></div>' +
     '<div id="mk-d-st" style="padding:8px 14px;color:#555;white-space:pre-line;border-bottom:1px solid #eee">先用「會計月結帳單」生成帳單，再來這裡印。這裡只會讀資料，不會改帳單、也不會寄信。</div><div id="mk-d-body" style="flex:1;overflow:auto;padding:0 14px"></div>' +
-    '<div id="mk-d-bar" style="display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;border-top:2px solid #2e7d4f"><button class="go" data-k="a4">① 印 A4（帳單・明細・收據）</button><button class="go" data-k="a5">② 印 A5 正本</button><button class="go" data-k="env">③ 印小信封</button><button class="go" data-k="big">④ 印大信封</button><button class="go" data-k="xls">⑤ 下載電子檔（帳單＋明細）</button><button id="mk-d-fm" style="font:inherit;padding:5px 12px;cursor:pointer">農民收據設定</button>' + Object.keys(ENVS).map(function (k) { return '<label>' + ENVS[k] + ' 寬 <input class="sz" data-e="' + k + '" data-n="0" type="number" step="0.1" style="width:56px;font:inherit"> 高 <input class="sz" data-e="' + k + '" data-n="1" type="number" step="0.1" style="width:56px;font:inherit"> 公分</label>'; }).join('') + '</div>';
+    '<div id="mk-d-bar" style="display:none;gap:10px;align-items:center;flex-wrap:wrap;padding:10px 14px;border-top:2px solid #2e7d4f"><button class="go" data-k="a4">① 印 A4（帳單・明細・收據）</button><button class="go" data-k="a5">② 印 A5 正本</button><button class="go" data-k="env">③ 印信封</button><button class="go" data-k="xls">④ 下載電子檔（帳單＋明細）</button><button id="mk-d-fm" style="font:inherit;padding:5px 12px;cursor:pointer">收據的收款人設定</button><button id="mk-d-ps" style="font:inherit;padding:5px 12px;cursor:pointer">🖨️ 列印設定（信封大小、一批幾張）</button></div>';
   document.body.appendChild(box);
   var $ = function (id) { return box.querySelector('#' + id); };
   function status(s) { $('mk-d-st').textContent = s; }
   var BUSY = false, L = [], CACHE = {}, MONTH = ''; // MONTH＝表格上這些帳單的月份，不是選單現在選的
   $('mk-d-x').onclick = function () { if (BUSY && !confirm('還在整理，確定要關掉嗎？')) return; box.remove(); };
-  function sizeOf(k) { var v = [].filter.call(box.querySelectorAll('.sz'), function (e) { return e.dataset.e === k; }).map(function (e) { return Number(e.value) || 0; }); return v[0] >= 8 && v[1] >= 8 ? v : null; }
-  (function () { // 記住這台電腦用的信封
-    var v = {}; try { v = JSON.parse(localStorage.getItem(LS_ENV)) || {}; } catch (e) {}
-    [].forEach.call(box.querySelectorAll('.sz'), function (e) {
-      var d = (v[e.dataset.e] || (e.dataset.e === 'env' ? [22, 11] : []))[+e.dataset.n]; e.value = d || '';
-      e.onchange = function () { var o = {}; Object.keys(ENVS).forEach(function (k) { var z = sizeOf(k); if (z) o[k] = z; }); localStorage.setItem(LS_ENV, JSON.stringify(o)); unready(); };
-    });
-  })();
+  function sizeOf(k) { var x = setting()[k]; return envBad(x) ? null : [x.w, x.h]; }
   (function () { var d = new Date(); if (d.getDate() <= 15) d.setDate(0); $('mk-d-m').value = window.__MK_BILL_MONTH || d.getFullYear() + '-' + pad2(d.getMonth() + 1); })();
-  function lock(v) { BUSY = v; $('mk-d-run').disabled = $('mk-d-m').disabled = v; [].forEach.call(box.querySelectorAll('.sz'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('#mk-d-body input'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('.go'), function (b) { b.disabled = v; }); }
-  function doneMap() { try { return JSON.parse(localStorage.getItem(LS_DONE)) || {}; } catch (e) { return {}; } }
-  var COLS = [['bill', '帳單'], ['detail', '明細'], ['receipt', '收據'], ['farm', '農民收據'], ['a5', 'A5正本'], ['env', '小信封'], ['big', '大信封'], ['file', '電子檔']];
+  function lock(v) { BUSY = v; $('mk-d-run').disabled = $('mk-d-m').disabled = v; $('mk-d-ps').disabled = $('mk-d-ps0').disabled = v; [].forEach.call(box.querySelectorAll('#mk-d-sf input,#mk-d-sf select'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('#mk-d-body input'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('.go'), function (b) { b.disabled = v; }); }
+  function doneMap() { try { var d = JSON.parse(localStorage.getItem(LS_DONE)) || {}; Object.keys(d).forEach(function (i) { d[i] = d[i].map(function (k) { return k === 'big' ? 'env' : k; }); }); return d; } catch (e) { return {}; } }
+  var COLS = [['bill', '帳單'], ['detail', '明細'], ['receipt', '收據'], ['farm', '農民收據'], ['a5', 'A5正本'], ['env', '信封'], ['file', '電子檔']];
 
   async function run() {
     var month = $('mk-d-m').value; if (BUSY || !/^\d{4}-\d{2}$/.test(month)) return;
@@ -433,24 +518,22 @@
       L.forEach(function (b) {
         var x = b._c = by[norm(nameOf(b))] || null, elec = x && x.file && !x.paper; // 只要電子檔的不印紙本明細；帳單、收據、信封照各自的勾選
         b._tax = needTax(b, x, cust);
-        b._d = { bill: !x || x.bill !== false, detail: !elec && !!(x && x.detail && !x.a5), receipt: !!(x && x.receipt && !x.farm), farm: !!(x && x.farm), a5: !!(x && x.a5), env: false, big: false, file: !!(x && x.file) || splitTax(b) };
+        b._d = { bill: !x || x.bill !== false, detail: !elec && !!(x && x.detail && !x.a5), receipt: !!(x && x.receipt && !x.farm), farm: !!(x && x.farm), a5: !!(x && x.a5), env: false, file: !!(x && x.file) || splitTax(b) };
         var odd = b._d.receipt && /收據/.test(x.memo || ''); // 備註有寫收據要特別開的（要寫品名、金額不同…），程式照帳單開會不對，不先勾
-        if (b._d.detail || b._d.a5) b._d.big = true; else b._d.env = b._d.bill || b._d.receipt || b._d.farm; // 沒有紙本的不印信封，信封那一疊才會跟文件對得上
+        b._d.env = b._d.bill || b._d.detail || b._d.a5 || b._d.receipt || b._d.farm; // 沒有紙本的不印信封，信封那一疊才會跟文件對得上
         b._odd = odd; if (odd) b._d.receipt = false;
       });
-      var wide = {}; L.forEach(function (b) { if (b._d.big) wide[envKey(b)] = 1; }); // 同一家好幾張帳單只用一個信封，有一張要大的就都用大的
       L.forEach(function (b) {
-        if (wide[envKey(b)] && b._d.env) { b._d.env = false; b._d.big = true; }
         var h = dn[b.id] || []; // 分批出帳時，這一種開過列印頁的不要再印一次；還沒印的那幾種照樣勾著
         if (h.indexOf('a4') >= 0) b._d.bill = b._d.detail = b._d.receipt = b._d.farm = false;
-        ['a5', 'env', 'big'].forEach(function (k) { if (h.indexOf(k) >= 0) b._d[k] = false; });
+        ['a5', 'env'].forEach(function (k) { if (h.indexOf(k) >= 0) b._d[k] = false; });
         if (h.indexOf('xls') >= 0) b._d.file = false;
         b._on = b.billStatus !== 'CheckOut' && Object.keys(b._d).some(function (k) { return b._d[k]; });
       });
       var due = {}; L.forEach(function (b) { var t = +new Date(b.settleDate); if (!(due[b.buyerId] <= t)) due[b.buyerId] = t; }); // 同一家的帳單排在一起
       L.sort(function (a, b) { var p = (b._c && b._c.first ? 1 : 0) - (a._c && a._c.first ? 1 : 0); return p || due[a.buyerId] - due[b.buyerId] || a.buyerId - b.buyerId || new Date(a.settleDate) - new Date(b.settleDate); });
       var seen = L.filter(function (b) { return dn[b.id] && b.billStatus !== 'CheckOut'; }).length, nod = !warn && L.length && !L.some(function (b) { var c = b._c; return c && (c.receipt || c.detail || c.file || c.farm); });
-      render(); status(L.length ? month + ' 出的帳單 ' + L.length + ' 張（已付款的沒有預先勾）。' + (seen ? '\n其中 ' + seen + ' 張以前開過列印頁，開過的那幾種沒有預先勾；卡紙或沒印好，自己再勾起來。' : '') + (nod ? '\n⚠ 客戶資料還沒有人勾收據、明細或電子檔，現在只會印帳單和信封。' : '') + '\n確認要印的，再按下面 ①②③④⑤；每一疊的客戶順序都一樣，方便裝信封。' + warn : '這個月還沒有帳單。請先用「會計月結帳單」生成。' + warn);
+      render(); status(L.length ? month + ' 出的帳單 ' + L.length + ' 張（已付款的沒有預先勾）。' + (seen ? '\n其中 ' + seen + ' 張以前開過列印頁，開過的那幾種沒有預先勾；卡紙或沒印好，自己再勾起來。' : '') + (nod ? '\n⚠ 客戶資料還沒有人勾收據、明細或電子檔，現在只會印帳單和信封。' : '') + '\n確認要印的，再按下面 ①②③④；每一疊的客戶順序都一樣，方便裝信封。' + warn : '這個月還沒有帳單。請先用「會計月結帳單」生成。' + warn);
     } catch (e) { status('發生錯誤：' + e.message); console.error(e); } finally { lock(false); refresh(); }
   }
   $('mk-d-run').onclick = run;
@@ -464,10 +547,7 @@
     $('mk-d-bar').style.display = L.length ? 'flex' : 'none';
     var all = $('mk-d-all'); if (all) all.onchange = function () { L.forEach(function (b) { b._on = all.checked; }); [].forEach.call(box.querySelectorAll('[data-on]'), function (e) { e.checked = all.checked; }); refresh(); };
     [].forEach.call(box.querySelectorAll('[data-on]'), function (e) { e.onchange = function () { L[+e.dataset.on]._on = e.checked; refresh(); }; });
-    [].forEach.call(box.querySelectorAll('td input[data-k]'), function (e) { e.onchange = function () { var d = L[+e.dataset.i]._d, k = e.dataset.k, o = k === 'env' ? 'big' : k === 'big' ? 'env' : '';
-      d[k] = e.checked;
-      if (o && e.checked) { d[o] = false; [].forEach.call(box.querySelectorAll('td input[data-k]'), function (x) { if (x.dataset.i === e.dataset.i && x.dataset.k === o) x.checked = false; }); } // 大小信封只選一種
-      refresh(); }; });
+    [].forEach.call(box.querySelectorAll('td input[data-k]'), function (e) { e.onchange = function () { var d = L[+e.dataset.i]._d; d[e.dataset.k] = e.checked; refresh(); }; });
   }
   function note(b, dn) {
     var t = []; if (b._err) t.push('<b style="color:#b71c1c">' + esc(b._err) + '</b>');
@@ -476,11 +556,11 @@
     if (b._c && b._c.invoice) t.push('<b style="color:#8a5a00">要開發票（人工）</b>');
     if (b._odd) t.push('<b style="color:#b71c1c">收據要另外開，沒有先勾</b>');
     if (b._c && b._c.memo) t.push('<b style="color:#8a5a00">備註：' + esc(b._c.memo) + '</b>');
-    if (b._d.env || b._d.big) { if (memoAddr(b)) t.push('<b style="color:#1b5e20">信封印備註的地址</b>'); else if (/寄/.test(b._c && b._c.memo || '')) t.push('<b style="color:#b71c1c">備註有寫到寄送，信封地址請自己看過</b>'); }
+    if (b._d.env) { if (memoAddr(b)) t.push('<b style="color:#1b5e20">信封印備註的地址</b>'); else if (/寄/.test(b._c && b._c.memo || '')) t.push('<b style="color:#b71c1c">備註有寫到寄送，信封地址請自己看過</b>'); }
     if (b.billStatus === 'CheckOut') t.push('已付款');
     if (!b._c) t.push('客戶資料對不到');
-    if (b._l && !b._err && (b._d.env || b._d.big) && addrBad(b)) t.push('<b style="color:#b71c1c">信封地址沒有縣市，請手寫補上</b>');
-    if (dn[b.id]) t.push('<span style="color:#1b5e20">已開過：' + esc(dn[b.id].map(function (k) { return { a4: 'A4', a5: 'A5', env: '小信封', big: '大信封', xls: '電子檔' }[k]; }).join('、')) + '</span>');
+    if (b._l && !b._err && b._d.env && addrBad(b)) t.push('<b style="color:#b71c1c">信封地址沒有縣市，請手寫補上</b>');
+    if (dn[b.id]) t.push('<span style="color:#1b5e20">已開過：' + esc(dn[b.id].map(function (k) { return { a4: 'A4', a5: 'A5', env: '信封', xls: '電子檔' }[k]; }).join('、')) + '</span>');
     return t.join('　');
   }
   function want(k) { return L.filter(function (b) { var d = b._d; return b._on && (k === 'a4' ? d.bill || d.detail || d.receipt || d.farm : k === 'xls' ? d.file : d[k]); }); }
@@ -489,39 +569,133 @@
   function refresh() { unready(); [].forEach.call(box.querySelectorAll('.go'), function (b) { var e = ENVS[b.dataset.k], l = want(b.dataset.k), n = e ? envs(l).length : l.length, u = e ? ' 個' : ' 張帳單'; b.disabled = BUSY || !n; b.textContent = b.textContent.replace(/　\d+ (個|張帳單)$/, '') + '　' + n + u; }); }
   /* 資料讀好、頁面做好，再讓人按一下打開。先開新分頁的話，後台分頁會被 Chrome 當背景放慢，讀幾分鐘像當掉 */
   function unready() { var d = $('mk-d-rd'); if (d) d.remove(); }
-  function ready(k, h, ok, bad) {
-    unready(); var d = document.createElement('div'), n = ENVS[k] ? envs(ok).length + ' 個' : ok.length + ' 張帳單', t = { a4: 'A4', a5: 'A5 正本' }[k] || ENVS[k];
-    d.id = 'mk-d-rd'; d.style.cssText = 'padding:12px 14px;background:#fff8e1;border-top:2px solid #e0a800;text-align:center';
-    d.innerHTML = '<button style="font:700 18px Microsoft JhengHei;padding:10px 30px;border:0;border-radius:8px;background:#c62828;color:#fff;cursor:pointer">打開 ' + t + '（' + n + '），去列印</button>';
-    d.firstChild.onclick = function () {
-      var win = window.open('', '_blank'); if (!win) { status('瀏覽器擋住了新分頁，請允許這個網站開新分頁後再按一次。'); return; }
-      win.document.open(); win.document.write(h); win.document.close(); mark(k, ok);
-      status('已打開 ' + t + '（' + n + '）。請到新分頁按「列印」，一定要選單面列印。' + (bad ? '\n⚠ 有 ' + bad + ' 張帳單的訂單跟帳單對不起來，沒有印，請看表格的紅字。' : ''));
-      renote();
-    };
+  function ready(k, ok, bad) {
+    unready(); var d = document.createElement('div'), E = ENVS[k], u = E ? ' 個' : ' 張帳單', t = { a4: 'A4', a5: 'A5 正本' }[k] || E, x = setting()[k], z = E && sizeOf(k), label = z && tooBig(z), n = label ? 0 : Math.floor(x.n) || 0, dn = doneMap(), parts = [];
+    function same(b) { return E ? ok.filter(function (o) { return envKey(o) === envKey(b); }) : [b]; }
+    function was(b) { return same(b).every(function (o) { return (dn[o.id] || []).indexOf(k) >= 0; }); }
+    var all = E ? envs(ok) : ok, neu = all.filter(function (b) { return !was(b); }), old = all.filter(was); // 印過的另外切：改了一批幾個或勾選，也不會跟沒印的混在一起重印
+    function split(l, re) { var m = n > 0 ? n : l.length, c = Math.ceil(l.length / m); for (var i = 0; i < l.length; i += m) parts.push({ l: l.slice(i, i + m), re: re, no: i / m + 1, of: c, a: i + 1 }); }
+    split(neu, false); split(old, true);
+    function name(p) { var r = p.re ? '重印' : ''; return p.of === 1 ? (p.re ? '重印 ' : '打開 ') + t + '（' + p.l.length + u + '）' + (p.re ? '' : '，去列印') : r + '第 ' + p.no + ' 批　' + p.a + '～' + (p.a + p.l.length - 1); }
+    function btns(re) { return parts.map(function (p, i) { var big = !re && p.of === 1; return p.re === re ? '<button data-p="' + i + '" style="font:700 ' + (big ? 18 : 15) + 'px Microsoft JhengHei;padding:10px ' + (big ? 30 : 14) + 'px;margin:3px;border:0;border-radius:8px;color:#fff;cursor:pointer"></button>' : ''; }).join(''); }
+    d.id = 'mk-d-rd'; d.style.cssText = 'padding:12px 14px;background:#fff8e1;border-top:2px solid #e0a800;text-align:center;max-height:38vh;overflow:auto';
+    d.innerHTML = (neu.length > n && n > 0 ? '<div style="margin-bottom:8px"><b>' + t + ' 還有 ' + neu.length + u + '沒印，分 ' + Math.ceil(neu.length / n) + ' 批。</b>放好一批的紙，按一批；印完再放下一批。按過的會變綠色，卡紙可以再按一次重印那一批。</div>' : '') + btns(false) +
+      (old.length ? '<div style="margin-top:8px">' + (neu.length ? '' : '<b>勾選的都打開過了。</b>') + '以前打開過的 ' + old.length + u + '，要重印才按：' + btns(true) + '</div>' : '') +
+      (E && !label ? '<div style="margin-top:8px">列印畫面的印表機選「<b>' + PQ[k] + '</b>」。沒有這一台的電腦，先看「列印設定」。</div>' : '');
+    [].forEach.call(d.querySelectorAll('[data-p]'), function (b) {
+      var p = parts[+b.dataset.p]; b.textContent = name(p); b.style.background = p.re ? '#757575' : '#c62828';
+      b.onclick = function () {
+        try {
+          if (E && !sizeOf(k)) { unready(); status('信封的寬和高不對，沒有打開。請看「列印設定」，改好再按一次。'); return; }
+          if (!openPage(build(k, p.l, p.of > 1 ? '（' + (p.re ? '重印' : '') + '第 ' + p.no + '/' + p.of + ' 批）' : ''))) return;
+          mark(k, [].concat.apply([], p.l.map(same)));
+          b.textContent = '✓ ' + name(p); b.style.background = '#2e7d4f';
+          status('已打開 ' + t + (p.of > 1 ? ' 第 ' + p.no + ' 批' : '') + '（' + p.l.length + u + '）。請到新分頁按「列印」，一定要選單面列印。' + (bad ? '\n⚠ 有 ' + bad + ' 張帳單的訂單跟帳單對不起來，沒有印，請看表格的紅字。' : ''));
+          renote();
+        } catch (e) { status('打不開列印頁：' + e.message); console.error(e); }
+      };
+    });
     box.insertBefore(d, $('mk-d-bar'));
+  }
+  function openPage(h) {
+    var win = window.open('', '_blank'); if (!win) { status('瀏覽器擋住了新分頁，請允許這個網站開新分頁後再按一次。'); return false; }
+    win.document.open(); win.document.write(h); win.document.close(); return true;
   }
   function mark(k, ok) { var dn = doneMap(); ok.forEach(function (b) { var a = dn[b.id] = dn[b.id] || []; if (a.indexOf(k) < 0) a.push(k); }); localStorage.setItem(LS_DONE, JSON.stringify(dn)); }
   function renote() { var dd = doneMap(); [].forEach.call(box.querySelectorAll('.nt'), function (c) { c.innerHTML = note(L[+c.dataset.i], dd); }); }
   function tooBig(z) { return Math.min(z[0], z[1]) > 21.5 || Math.max(z[0], z[1]) > 35.5; }
-  function build(k, l) {
-    if (k === 'a4') return page('月結帳單 A4', '紙張選 <b>A4</b>，<b>一定要選單面列印</b>（雙面會把別家的印在背面）。同一家的帳單、明細、收據連在一起。', '@page{size:A4;margin:12mm}', l.map(function (b) { return (b._d.bill ? hBill(b) : '') + (b._d.detail ? hDetail(b) : '') + (b._d.receipt ? hReceipt(b) : '') + (b._d.farm ? hFarmer(farm(), yuan(b.amount), MONTH, nameOf(b) + '　帳單 ' + b.billNo) : ''); }).join(''));
-    if (k === 'a5') return page('A5 正本', '印表機放 <b>A5</b>，紙張選 A5，<b>單面列印</b>。每次送貨一張。', '@page{size:A5;margin:9mm}', '<div class="a5">' + l.map(function (b) { return b._o.map(function (o) { return hOrder(b, o); }).join(''); }).join('') + '</div>');
-    var z = sizeOf(k), w = z[0] * 10, h = z[1] * 10, e = envs(l);
-    if (tooBig(z)) return page(ENVS[k] + '地址貼紙', '這個信封印表機放不進去，改印<b>地址貼紙</b>。紙張選 <b>A4</b>，單面，沿虛線剪下來貼。', '@page{size:A4;margin:10mm}.lbs{display:flex;flex-wrap:wrap}.lbs .env{position:relative;width:95mm;height:55mm;margin:0!important;padding:5mm!important;border:.2mm dashed #888;box-shadow:none!important;break-after:auto;break-inside:avoid}.lbs .fr{position:static;font-size:8pt;margin-bottom:3mm}.lbs .tn{position:static;font-size:11pt}.lbs .tn b{font-size:14pt}', '<div class="lbs">' + e.map(hEnv).join('') + '</div>');
-    return page(ENVS[k], '紙張選自訂 <b>' + z[0] + ' × ' + z[1] + ' 公分</b>，紙張類型選「信封」，單面。<b>先印一張</b>看位置和進紙，沒問題再全部印。', '@page{size:' + w + 'mm ' + h + 'mm;margin:0}.env{width:' + w + 'mm;height:' + (h - 0.5) + 'mm;max-width:none!important;padding:0!important}', e.map(hEnv).join(''));
+  function build(k, l, sub) {
+    sub = sub || '';
+    if (k === 'a4') return page('月結帳單 A4' + sub, '紙張選 <b>A4</b>，<b>一定要選單面列印</b>（雙面會把別家的印在背面）。同一家的帳單、明細、收據連在一起。', '@page{size:A4;margin:12mm}', l.map(function (b) { return (b._d.bill ? hBill(b) : '') + (b._d.detail ? hDetail(b) : '') + (b._d.receipt ? hReceipt(b) : '') + (b._d.farm ? hFarmer(farm(), yuan(b.amount), MONTH, nameOf(b) + '　帳單 ' + b.billNo) : ''); }).join(''));
+    if (k === 'a5') return page('A5 正本' + sub, '印表機放 <b>A5</b>，紙張選 A5，<b>單面列印</b>。每次送貨一張。', '@page{size:A5;margin:9mm}', '<div class="a5">' + l.map(function (b) { return b._o.map(function (o) { return hOrder(b, o); }).join(''); }).join('') + '</div>');
+    var x = setting()[k], z = [x.w, x.h], e = envs(l);
+    if (tooBig(z)) return page(ENVS[k] + '地址貼紙', '這個信封印表機放不進去，改印<b>地址貼紙</b>。紙張選 <b>A4</b>，單面，沿虛線剪下來貼。', '@page{size:A4;margin:10mm}.lbs{display:flex;flex-wrap:wrap}.lbs .env{position:relative;width:95mm;height:55mm;margin:0!important;padding:5mm!important;border:.2mm dashed #888;color:#000;box-shadow:none!important;break-after:auto;break-inside:avoid}.lbs .fr{position:static;font-size:' + 8 * x.pt / 100 + 'pt;margin-bottom:3mm' + (x.from ? '' : ';display:none') + '}.lbs .tn{position:static;font-size:' + 11 * x.pt / 100 + 'pt}.lbs .tn b{font-size:1.27em}', '<div class="lbs">' + e.map(function (b) { return hEnv(b); }).join('') + '</div>');
+    return envPage(k, x, ENVS[k] + sub, e.map(function (b) { return hEnv(b, x); }).join(''));
   }
+  function envPage(k, x, title, body) {
+    return page(title, '印表機選「<b>' + PQ[k] + '</b>」，信封直的放在印表機<b>後面</b>的進紙槽，封口那一頭朝下，要印的那面朝自己。', envCss(x), body);
+  }
+  /* 試印一個：直式印虛線框，要跟信封的紅框疊在一起；橫式印公分刻度 */
+  function testPage(k, x) {
+    var F = ['保證責任台灣蔬鄉農產運銷合作社', CO['擎燁'].addr, TEL || '電話'], t = '', y = paperOf(x), green = function (h) { return h.replace('</head>', '<style>.env,.env *{color:#009a3e!important}</style></head>'); }; // 試印用綠色，同一個信封可以重複試；正式的一律黑色
+    if (x.v) return green(envPage(k, x, ENVS[k] + ' 試印', envBox(F, '406臺中市○○區測試路 100 號', '測試客戶', '會計　啟', x, '<div style="position:absolute;left:34.5%;top:24%;width:29%;height:68%;border:.3mm dashed #009a3e;margin:' + x.dy + 'mm 0 0 ' + x.dx + 'mm"></div>')));
+    for (var i = 1; i < y.w; i++) t += '<i style="position:absolute;bottom:5mm;left:' + i * 10 + 'mm;height:' + (i % 5 ? 2 : 4) + 'mm;border-left:.2mm solid #000"></i>';
+    return green(envPage(k, x, ENVS[k] + ' 試印', envBox(F, '臺中市○○區測試路 100 號', '測試客戶', '會計　啟').replace(/<\/div><\/section>$/, t + '</div></section>')));
+  }
+  /* 把尺寸寫進「信封印表機設定.cmd」再下載，會計按兩下就好，不用再打一次 */
+  function printerFile(k, z) {
+    var url = BASE + encodeURIComponent('信封印表機設定.cmd');
+    return fetch(url, { cache: 'no-store' }).then(function (r) { if (!r.ok) throw 0; return r.text(); }).then(function (t) {
+      if (t.indexOf('@echo off') !== 0) throw 0;
+      t = t.replace(/\r?\n/g, '\r\n').replace('@echo off\r\n', '@echo off\r\nset "MK_ENV_SIZE=' + z + '"\r\n');
+      var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([t], { type: 'application/octet-stream' })); a.download = ENVS[k] + ' ' + z + ' 印表機設定.cmd';
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+      status('已下載「' + a.download + '」。到下載的地方按兩下打開，看到綠色的「設好了」就可以試印。瀏覽器或電腦跳出警告時，選「保留」「執行」。'); return true;
+    }).catch(function () { status('設定檔沒有下載成功，請檢查網路再按一次。'); return false; });
+  }
+  function setForm() {
+    var o = box.querySelector('#mk-d-sf'); if (o) { o.remove(); return; }
+    var S = setting(), d = document.createElement('div'), P = [['22,11', 'DL 22×11'], ['24.1,10.5', '10 號 24.1×10.5'], ['16.2,11.4', 'C6 16.2×11.4'], ['23,12', '中式 23×12']];
+    function num1(k, f, w, step) { return '<input data-k="' + k + '" data-f="' + f + '" type="number" step="' + step + '" style="width:' + w + 'px;font:inherit">'; }
+    loadNoPrice().catch(function () {}); // 試印要用公司電話，先讀好
+    d.id = 'mk-d-sf'; d.style.cssText = 'padding:12px 16px;background:#f3f8f4;border-bottom:2px solid #2e7d4f;max-height:76vh;overflow:auto';
+    d.innerHTML = '<style>#mk-d-sf label{margin-right:14px;white-space:nowrap}#mk-d-sf .c{background:#fff;border:1px solid #cfd8d0;border-radius:8px;padding:10px 12px;margin:8px 0;display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}#mk-d-sf .l{flex:1;min-width:380px;line-height:2.3}#mk-d-sf .v{position:relative;background:#fff;border:1px solid #888;overflow:hidden}#mk-d-sf .z{position:absolute;left:0;top:0;transform-origin:0 0;color:#000;line-height:1.45}#mk-d-sf button{font:inherit;padding:4px 14px;cursor:pointer}</style>' +
+      '<b style="font-size:17px">🖨️ 列印設定</b>　只記在這台電腦，改了馬上存。換了信封，量寬和高填進去就好，大小信封都填這裡。' +
+      Object.keys(ENVS).map(function (k) {
+        return '<div class="c"><div class="l"><b>' + ENVS[k] + '</b>　<select data-s="' + k + '" style="font:inherit"><option value="">自己量</option>' + P.map(function (p) { return '<option value="' + p[0] + '">' + p[1] + ' 公分</option>'; }).join('') + '</select>　<label><input type="checkbox" data-k="' + k + '" data-f="v"> 直式信封（中間有紅框）</label><br><label>寬 ' + num1(k, 'w', 60, 0.1) + '</label><label>高 ' + num1(k, 'h', 60, 0.1) + ' 公分</label><label>一批 ' + num1(k, 'n', 52, 1) + ' 個</label><br>' +
+          '<label>字往右 ' + num1(k, 'dx', 52, 1) + ' 公釐</label><label>往下 ' + num1(k, 'dy', 52, 1) + ' 公釐（往左、往上打負的）</label><label>字的大小 ' + num1(k, 'pt', 56, 5) + ' %</label><br><label><input type="checkbox" data-k="' + k + '" data-f="from"> 印寄件人（信封已經印好公司名稱就不要勾）</label><label><input type="checkbox" data-k="' + k + '" data-f="flip"> 印出來上下顛倒，轉過來</label><br><button data-t="' + k + '" style="font-weight:700">試印 1 個</button>　<button data-q="' + k + '">設定這台電腦的印表機</button>　<span data-q1="' + k + '"></span><span data-w="' + k + '" style="color:#c62828"></span></div><div class="v" data-v="' + k + '"></div></div>';
+      }).join('') +
+      '<div class="c"><div class="l"><b>一次印幾張帳單</b>（0＝不分批）　<label>A4 ' + num1('a4', 'n', 56, 1) + '</label><label>A5 正本 ' + num1('a5', 'n', 56, 1) + '</label></div></div>' +
+      '<div class="c"><div style="flex:1"><b>信封印不出來，照這樣看</b><ol style="margin:4px 0;padding-left:22px"><li>列印畫面的「目的地」選「<b>' + PQ.env + '</b>」。選原本的 L6580，它會去紙匣拿 A4。</li><li>沒有這一台的電腦：按上面的「<b>設定這台電腦的印表機</b>」，下載的檔案按兩下。一台電腦做一次就好。</li><li>信封跟 DL（22×11）差不到 1 公分：上面打實際的寬和高就好，印表機什麼都不用改。</li><li>差更多的（例如 C6、A4 大小的）：打好寬和高，再按一次「設定這台電腦的印表機」；印表機螢幕的紙張設定，進紙槽的尺寸也要選一樣的，種類選普通紙。</li><li>印表機螢幕跳「紙張不符」：表示進紙槽被改成別種紙了，改回 DL、普通紙。</li><li>信封直的放後面的進紙槽，封口那一頭朝下，要印的那面朝自己。先「試印 1 個」：虛線框要跟信封的紅框疊在一起，偏了就調往右、往下幾公釐。</li><li>一批先用 10 個。都很順再慢慢加，信封厚，放太多容易卡。</li></ol></div></div><div style="text-align:right"><button data-c style="font-weight:700">關閉</button></div>';
+    function show() {
+      Object.keys(ENVS).forEach(function (k) {
+        var x = S[k], bad = envBad(x), v = d.querySelector('[data-v="' + k + '"]'), big = !bad && tooBig([x.w, x.h]), W = x.w * 10 * 3.78, r = Math.min(330 / W, 1), sel = d.querySelector('[data-s="' + k + '"]');
+        d.querySelector('[data-w="' + k + '"]').textContent = bad ? bad : big ? '這個大小印表機放不進去，會改印 A4 地址貼紙' : '';
+        d.querySelector('[data-t="' + k + '"]').disabled = d.querySelector('[data-q="' + k + '"]').disabled = !!bad || big;
+        var pp = paperOf(x), dl = pp.w === 22 && pp.h === 11, q1 = d.querySelector('[data-q1="' + k + '"]'), same = x.pq === pp.w + 'x' + pp.h; q1.style.color = same ? '#2e7d4f' : '#b45f06';
+        q1.textContent = bad || big ? '' : same ? '✓ 這台電腦設好了' + (dl && (Math.max(x.w, x.h) !== 22 || Math.min(x.w, x.h) !== 11) ? '，差不到 1 公分，不用再設' : '') : x.pq ? '⚠ 印表機還是 ' + x.pq.replace('x', '×') + '，請按左邊這個' : '這台電腦第一次印信封，先按左邊這個（做一次就好）'; sel.value = P.some(function (p) { return p[0] === x.w + ',' + x.h; }) ? x.w + ',' + x.h : '';
+        v.style.display = bad ? 'none' : ''; if (bad) return;
+        var pa = x.v ? Math.min(x.w, x.h) : x.w, pb = x.v ? Math.max(x.w, x.h) : x.h; r = Math.min(330 / (pa * 37.8), 250 / (pb * 37.8), 1); v.style.width = pa * 37.8 * r + 'px'; v.style.height = pb * 37.8 * r + 'px';
+        v.innerHTML = '<style>' + evText(x, '#mk-d-sf [data-v="' + k + '"] ') + '</style><div class="z" style="' + evSize(x) + ';color:#000;transform:scale(' + r + ')">' + envBox(['寄件人名稱', '寄件人地址', '電話'], '406臺中市○○區測試路 100 號', '客戶名稱', '會計　啟', x, x.v ? '<div style="position:absolute;left:34.5%;top:24%;width:29%;height:68%;border:.6mm solid #d33"></div>' : '').replace(/^<section class="env"><div class="ev">|<\/div><\/section>$/g, '') + '</div>';
+      });
+    }
+    function fill() { [].forEach.call(d.querySelectorAll('[data-f]'), function (e) { var v = S[e.dataset.k][e.dataset.f]; if (e.type === 'checkbox') e.checked = v; else e.value = v; }); }
+    function save() { try { localStorage.setItem(LS_SET, JSON.stringify(S)); } catch (e) { status('沒有存成功：這台電腦的瀏覽器空間滿了。'); } unready(); show(); }
+    var LIM = { w: [0, 60], h: [0, 60], n: [0, 500], dx: [-50, 50], dy: [-50, 50], pt: [50, 200] };
+    [].forEach.call(d.querySelectorAll('[data-f]'), function (e) {
+      e.onchange = function () { var x = S[e.dataset.k], f = e.dataset.f; if (e.type === 'checkbox') x[f] = e.checked; else { var v = Number(e.value) || 0; if (f === 'n') v = Math.floor(v); x[f] = Math.min(Math.max(v, LIM[f][0]), LIM[f][1]); e.value = x[f]; } save(); };
+    });
+    [].forEach.call(d.querySelectorAll('[data-s]'), function (e) { e.onchange = function () { if (!e.value) return; var v = e.value.split(','), x = S[e.dataset.s]; x.w = +v[0]; x.h = +v[1]; fill(); save(); }; });
+    [].forEach.call(d.querySelectorAll('[data-t]'), function (e) { e.onclick = function () { openPage(testPage(e.dataset.t, S[e.dataset.t])); }; });
+    d.querySelector('[data-c]').onclick = function () { d.remove(); };
+    [].forEach.call(d.querySelectorAll('[data-q]'), function (e) { e.onclick = function () { var k = e.dataset.q, x = S[k], pp = paperOf(x), z = pp.w + 'x' + pp.h; printerFile(k, z).then(function (ok) { if (ok) { x.pq = z; x.pn = 1; save(); } }); }; });
+    fill(); show(); box.insertBefore(d, $('mk-d-body'));
+  }
+  $('mk-d-ps').onclick = $('mk-d-ps0').onclick = setForm;
   function farmForm() {
     var f = farm(), d = document.createElement('div'); var o = box.querySelector('#mk-d-ff'); if (o) o.remove();
     d.id = 'mk-d-ff'; d.style.cssText = 'padding:12px 14px;background:#fff8e1;border-top:1px solid #e0c060;display:flex;gap:10px;flex-wrap:wrap;align-items:center';
-    d.innerHTML = '<b>農民收據的出售人</b><label>姓名 <input data-f="name" size="8"></label><label>住址 <input data-f="addr" size="32"></label><label>身分證字號 <input data-f="id" size="12" autocomplete="off"></label><button data-s style="font:inherit;font-weight:700;padding:5px 16px;cursor:pointer">存在這台電腦</button><button data-c style="font:inherit;padding:5px 12px;cursor:pointer">關閉</button>';
-    [].forEach.call(d.querySelectorAll('input'), function (i) { i.value = f[i.dataset.f] || ''; });
+    d.innerHTML = '<b>收據的收款人（農民收據、一般收據都用這個）</b><label style="cursor:pointer;border:1px solid #888;border-radius:4px;padding:5px 10px;background:#fff">① 選「農民收據」Excel 帶入 <input type="file" accept=".xlsx" style="display:none"></label><span data-p style="display:inline-flex;width:110px;height:36px"></span><label>② 姓名 <input data-f="name" size="8"></label><label>住址 <input data-f="addr" size="32"></label><label>身分證字號 <input data-f="id" size="12" autocomplete="off"></label><button data-s style="font:inherit;font-weight:700;padding:5px 16px;cursor:pointer">存在這台電腦</button><button data-c style="font:inherit;padding:5px 12px;cursor:pointer">關閉</button>';
+    var seal = f.seal || '', sealOf = seal ? f.name : '', IN = d.querySelectorAll('input[data-f]'), pv = d.querySelector('[data-p]'); pv.innerHTML = seal ? hSeal({ seal: seal }) : '';
+    [].forEach.call(IN, function (i) { i.value = f[i.dataset.f] || ''; });
+    d.querySelector('input[type=file]').onchange = async function () {
+      var file = this.files[0]; this.value = ''; if (!file) return;
+      try {
+        var r = await readFarmFile(await file.arrayBuffer()); [].forEach.call(IN, function (i) { if (i.dataset.f !== 'name') i.value = r[i.dataset.f] || ''; }); // 上一個人的資料一律清掉，免得混在一起
+        seal = r.seal || ''; sealOf = ''; pv.innerHTML = seal ? hSeal(r) : '';
+        status('帶入好了：' + [r.addr && '住址', r.id && '身分證字號', r.seal && '印章'].filter(Boolean).join('、') + '。' + (r.miss.length ? '\n⚠ 沒帶到：' + r.miss.join('、') + '。' : '') + '請看一下對不對，姓名自己打，再按「存在這台電腦」。');
+      } catch (e) { status('讀不了這個檔案：' + e.message); }
+    };
     d.querySelector('[data-c]').onclick = function () { d.remove(); };
     d.querySelector('[data-s]').onclick = function () {
-      var v = {}; [].forEach.call(d.querySelectorAll('input'), function (i) { v[i.dataset.f] = i.value.trim(); }); v.id = v.id.toUpperCase();
+      var v = { seal: seal }; [].forEach.call(IN, function (i) { v[i.dataset.f] = i.value.trim(); }); v.id = v.id.toUpperCase();
       if (!v.name || !v.addr) { status('姓名和住址都要填。'); return; }
       if (!idOk(v.id)) { status('身分證字號不對，請再看一次。'); return; }
-      localStorage.setItem(LS_FARM, JSON.stringify(v)); d.remove(); unready(); status('存好了，只存在這台電腦。請再按一次 ①。');
+      if (seal && sealOf && sealOf !== v.name) { status('姓名換人了，印章還是上一個人的。請重新選這個人的 Excel。'); return; }
+      if (!seal && !confirm('沒有印章圖，收據會印程式用姓名畫的紅框章。這樣可以嗎？')) return;
+      v.noSeal = !seal;
+      try { localStorage.setItem(LS_FARM, JSON.stringify(v)); } catch (e) { status('沒有存成功：這台電腦的瀏覽器空間滿了。'); return; }
+      d.remove(); unready(); status('存好了，只存在這台電腦。請再按一次 ①。');
     };
     box.insertBefore(d, $('mk-d-bar'));
   }
@@ -534,8 +708,8 @@
   $('mk-d-fm').onclick = farmForm;
   async function make(k) {
     if (BUSY) return; var l = want(k); if (!l.length) return;
-    if (k === 'a4' && l.some(function (b) { return b._d.farm; }) && !farmOk()) { farmForm(); status('有勾農民收據：請先填出售人的資料（這台電腦只要填一次），存好再按一次 ①。'); return; }
-    if (ENVS[k] && !sizeOf(k)) { status('請先量一下' + ENVS[k] + '，把寬和高（公分）填在右下角，再按一次。'); return; }
+    if (k === 'a4' && l.some(function (b) { return b._d.farm || b._d.receipt; }) && !farmOk()) { farmForm(); status('有勾收據：請先選農民收據的 Excel 帶入收款人（這台電腦只要做一次），存好再按一次 ①。'); return; }
+    if (ENVS[k] && !sizeOf(k)) { if (!box.querySelector('#mk-d-sf')) setForm(); status('請先量一下' + ENVS[k] + '，把寬和高（公分）填在上面的「列印設定」，再按一次。'); return; }
     unready(); var go = null, TT = document.title;
     document.title = '⏳ 整理中，請不要切走';
     lock(true);
@@ -566,9 +740,8 @@
         if (fs.length > 1) { var ent = []; for (var j = 0; j < fs.length; j++) ent.push({ name: fs[j].name, data: new Uint8Array(await fs[j].blob.arrayBuffer()) }); out = new Blob([await zip(ent)], { type: 'application/zip' }); fn = m + '_電子檔_' + fs.length + '家.zip'; }
         if (window.__MK_BD_CAPTURE) window.__MK_BD_CAPTURE(k, fs); else { var a = document.createElement('a'); a.href = URL.createObjectURL(out); a.download = fn; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000); }
       } else {
-        var h = build(k, ok);
-        go = function () { ready(k, h, ok, bad); };
-        if (window.__MK_BD_CAPTURE) window.__MK_BD_CAPTURE(k, h);
+        go = function () { ready(k, ok, bad); };
+        if (window.__MK_BD_CAPTURE) window.__MK_BD_CAPTURE(k, build(k, ok));
       }
       if (k === 'xls') mark(k, ok);
       status((k === 'xls' ? '好了，' + ok.length + ' 家的檔案在「下載」，請看過再寄給客人。' : '整理好了，請按下面紅色按鈕打開列印頁。') + (bad ? '\n⚠ 有 ' + bad + ' 張帳單沒有做，原因請看表格的紅字。' : ''));
@@ -576,5 +749,5 @@
     finally { document.title = TT; lock(false); renote(); refresh(); if (go) go(); }
   }
   [].forEach.call(box.querySelectorAll('.go'), function (b) { b.onclick = function () { make(b.dataset.k); }; });
-  window.__MK_BD = { build: build, book: book, billSheet: billSheet, detailSheet: detailSheet, taxSheets: taxSheets, loadTaxed: loadTaxed, zipTool: zipTool, loadNoPrice: loadNoPrice, run: run, make: make, bills: function () { return L; }, refresh: refresh, render: render, capital: capital, sheetRows: sheetRows, windowOf: windowOf };
+  window.__MK_BD = { ready: ready, setting: setting, envCss: envCss, testPage: testPage, setForm: setForm, build: build, book: book, billSheet: billSheet, detailSheet: detailSheet, taxSheets: taxSheets, loadTaxed: loadTaxed, zipTool: zipTool, loadNoPrice: loadNoPrice, run: run, make: make, bills: function () { return L; }, refresh: refresh, render: render, capital: capital, hFarmer: hFarmer, hReceipt: hReceipt, readFarmFile: readFarmFile, sheetRows: sheetRows, windowOf: windowOf };
 })();
