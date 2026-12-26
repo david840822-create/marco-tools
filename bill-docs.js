@@ -154,13 +154,13 @@
     });
   }
   async function billOrderIds(b) { // 帳單內頁列出的訂單 ID，最準但慢，只有對不起來才用；後台慢的時候會只讀到第一頁，少了就再讀一次
-    var r = await billOrderIds1(b); return r.length < b.orderCount ? billOrderIds1(b) : r;
+    var r = await billOrderIds1(b); return r.length && r.length < b.orderCount ? billOrderIds1(b) : r;
   }
   async function billOrderIds1(b) {
     var f = openFrame('/bill/detail/' + b.id);
     function rd(doc) { return fiber(doc, function (p) { return Array.isArray(p.data) && p.data[0] && p.data[0].orderNumAlias ? p.data : null; }); }
     try {
-      if (!await waitFor(steady(function () { return Object.keys(rd(f.contentDocument)).join(); }, 3), 40000)) return [];
+      if (!await waitFor(steady(function () { return Object.keys(rd(f.contentDocument)).join(); }, 3), 120000)) return [];
       if (b.orderCount > 10) await waitFor(function () { return [].find.call(f.contentDocument.querySelectorAll('p'), function (e) { return /每頁顯示筆數/.test(e.textContent); }); }, 15000); // 換頁的按鈕比表格晚出現
       await size100(f.contentDocument, Math.min(b.orderCount || 1, 100));
       return Object.keys(await readPages(f.contentDocument, rd));
@@ -173,8 +173,11 @@
     for (var i = 0; i < bills.length; i++) {
       var b = bills[i], a = new Date(b.fromDate), z = new Date(b.toDate);
       var l = list.filter(function (o) { var t = new Date(o.createAt); return o.buyerId === b.buyerId && o.billed && !/cancel/i.test(o.orderStatus) && t >= a && t <= z && (!b.purchasingDepartmentId || o.purchasingDepartmentId === b.purchasingDepartmentId); });
+      if (!same(b, l)) { // 期間跟別張帳單重疊：馬可開帳單時會同時更新那幾張訂單，用這個時間分。張數和金額都一樣才算
+        var bt = +new Date(b.createAt), l2 = l.filter(function (o) { return Math.abs(new Date(o.updateAt) - bt) < 60000; }); if (same(b, l2)) l = l2;
+      }
       if (!same(b, l)) {
-        status('核對 ' + nameOf(b) + ' 的訂單…');
+        status('核對 ' + nameOf(b) + ' 的訂單…（馬可打開這張帳單比較慢，最久等 2 分鐘）');
         var ids = await billOrderIds(b); l = list.filter(function (o) { return ids.indexOf(String(o.id)) >= 0; });
       }
       b._l = 1; b._o = l.sort(function (x, y) { return new Date(x.deliverDate) - new Date(y.deliverDate) || x.id - y.id; });
