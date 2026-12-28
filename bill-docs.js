@@ -304,11 +304,12 @@
   var CO = { '擎燁': { name: '擎燁有限公司', addr: '臺中市大雅區民生路一段202號' } };
   function sender(b) { return Object.assign({}, sup(b), CO[b._c && b._c.co]); }
   function hEnv(b, x) {
-    var s = sender(b), who = b.buyerContactName || '';
+    var s = sender(b), who = String(b.buyerContactName || '').trim(); if (who === '會計') who = '';
     return envBox([s.name, s.addr, s.tel], mailOf(b), nameOf(b), who && norm(who) !== norm(nameOf(b)) ? who + '　啟' : '', x); // 只有帳單上另外有聯絡人的才印「某某　啟」；「會計　啟」和郵遞區號不印（2026-12-28 擁有者）
   }
+  function noZip(t) { return String(t || '').replace(/^\s*[(（]?[\d０-９]{3}(?:[-－]?[\d０-９]{2,3})?[)）]?\s*(?=(?:[台臺]灣省)?[^\d\s]{1,2}[縣市]|[^\d\s]{1,3}[區鄉鎮市])/, '').trim(); }
   function envBox(from, addr, name, who, x, more) {
-    addr = String(addr || '').replace(/^\s*\d{3}(?:\d{2,3})?\s*(?=[^\d\s]{1,2}[縣市])/, '').trim();
+    addr = noZip(addr); from = from.map(noZip);
     if (x && x.v) { // 直式信封：地址在右、收件人在紅框裡、寄件人在左下
       return '<section class="env"><div class="ev"><div class="va">' + vt(addr) + '</div><div class="tn vn"><b style="letter-spacing:' + (name.length < 7 ? .45 : name.length < 11 ? .2 : .04) + 'em">' + vt(name) + '</b>' + (who ? '<span>' + vt(who) + '</span>' : '') + '</div><div class="fr vf">' + from.map(function (t) { return /^[\d-]+$/.test(t) ? esc(t) : vt(t); }).join('<br>') + '</div>' + (more || '') + '</div></section>';
     }
@@ -507,15 +508,14 @@
         var x = b._c = by[norm(nameOf(b))] || null, elec = x && x.file && !x.paper; // 只要電子檔的不印紙本明細；帳單、農民收據、信封照各自的勾選
         b._tax = needTax(b, x, cust);
         b._d = { bill: !x || x.bill !== false, detail: !elec && !!(x && x.detail && !x.a5), farm: !!(x && (x.farm || x.receipt)), a5: !!(x && x.a5), env: false, file: !!(x && x.file) || splitTax(b) };
-        var odd = b._d.farm && /收據/.test(x.memo || ''); // 備註有寫收據要特別開的（要寫品名、金額不同…），程式照帳單開會不對，不先勾
+        var odd = b._d.farm && !x.farm && /收據/.test(x.memo || ''); // 備註有寫收據要特別開的（要寫品名、金額不同…），程式照帳單開會不對，不先勾
         b._d.env = b._d.bill || b._d.detail || b._d.a5 || b._d.farm; // 沒有紙本的不印信封，信封那一疊才會跟文件對得上
         b._odd = odd; if (odd) b._d.farm = false;
       });
       L.forEach(function (b) {
         var h = dn[b.id] || []; // 分批出帳時，這一種開過列印頁的不要再印一次；還沒印的那幾種照樣勾著
         if (h.indexOf('a4') >= 0) b._d.bill = b._d.detail = false;
-        if (h.indexOf('a5') >= 0) b._d.farm = false;
-        ['a5', 'env'].forEach(function (k) { if (h.indexOf(k) >= 0) b._d[k] = false; });
+        ['farm', 'a5', 'env'].forEach(function (k) { if (h.indexOf(k) >= 0) b._d[k] = false; });
         if (h.indexOf('xls') >= 0) b._d.file = false;
         b._on = b.billStatus !== 'CheckOut' && Object.keys(b._d).some(function (k) { return b._d[k]; });
       });
@@ -549,7 +549,7 @@
     if (b.billStatus === 'CheckOut') t.push('已付款');
     if (!b._c) t.push('客戶資料對不到');
     if (b._l && !b._err && b._d.env && addrBad(b)) t.push('<b style="color:#b71c1c">信封地址沒有縣市，請手寫補上</b>');
-    if (dn[b.id]) t.push('<span style="color:#1b5e20">已開過：' + esc(dn[b.id].map(function (k) { return { a4: 'A4', a5: 'A5', env: '信封', xls: '電子檔' }[k]; }).join('、')) + '</span>');
+    if (dn[b.id]) t.push('<span style="color:#1b5e20">已開過：' + esc(dn[b.id].map(function (k) { return { a4: 'A4', farm: '農民收據', a5: 'A5正本', env: '信封', xls: '電子檔' }[k]; }).join('、')) + '</span>');
     return t.join('　');
   }
   function want(k) { return L.filter(function (b) { var d = b._d; return b._on && (k === 'a4' ? d.bill || d.detail : k === 'a5' ? d.farm || d.a5 : k === 'xls' ? d.file : d[k]); }); }
@@ -612,7 +612,7 @@
     if (k === 'env' && (waiting() || !tooBig(sizeOf(k) || [22, 11]))) return envRun(ok, bad);
     unready(); var d = document.createElement('div'), E = ENVS[k], u = E ? ' 個' : ' 張帳單', t = { a4: 'A4', a5: 'A5' }[k] || E + '地址貼紙', dn = doneMap(), parts = [];
     function same(b) { return E ? ok.filter(function (o) { return envKey(o) === envKey(b); }) : [b]; }
-    function was(b) { return same(b).every(function (o) { return (dn[o.id] || []).indexOf(k) >= 0; }); }
+    function was(b) { return same(b).every(function (o) { return kinds(k, o).every(function (j) { return (dn[o.id] || []).indexOf(j) >= 0; }); }); }
     var all = E ? envs(ok) : ok, neu = all.filter(function (b) { return !was(b); }), old = all.filter(was); // 印過的另外切：改了一批幾個或勾選，也不會跟沒印的混在一起重印
     function split(l, re) { if (l.length) parts.push({ l: l, re: re }); }
     split(neu, false); split(old, true);
@@ -640,7 +640,8 @@
     var win = window.open('', '_blank'); if (!win) { status('瀏覽器擋住了新分頁，請允許這個網站開新分頁後再按一次。'); return false; }
     win.document.open(); win.document.write(h); win.document.close(); return true;
   }
-  function mark(k, ok) { var dn = doneMap(); ok.forEach(function (b) { var a = dn[b.id] = dn[b.id] || []; if (a.indexOf(k) < 0) a.push(k); }); localStorage.setItem(LS_DONE, JSON.stringify(dn)); }
+  function kinds(k, b) { return k !== 'a5' ? [k] : ['farm', 'a5'].filter(function (j) { return b._d[j]; }); } // ② 有兩種文件，分開記，才不會印了 A5 正本就當作農民收據也印了
+  function mark(k, ok) { var dn = doneMap(); ok.forEach(function (b) { var a = dn[b.id] = dn[b.id] || []; kinds(k, b).forEach(function (j) { if (a.indexOf(j) < 0) a.push(j); }); }); localStorage.setItem(LS_DONE, JSON.stringify(dn)); }
   function renote() { var dd = doneMap(); [].forEach.call(box.querySelectorAll('.nt'), function (c) { c.innerHTML = note(L[+c.dataset.i], dd); }); }
   function tooBig(z) { return Math.min(z[0], z[1]) > 21.5 || Math.max(z[0], z[1]) > 35.5; }
   function build(k, l, sub) {
@@ -648,13 +649,18 @@
     if (k === 'a4') return page('月結帳單 A4' + sub, '紙張選 <b>A4</b>，<b>一定要選單面列印</b>（雙面會把別家的印在背面）。同一家的帳單、明細連在一起。', '@page{size:A4;margin:12mm}', l.map(function (b) { return (b._d.bill ? hBill(b) : '') + (b._d.detail ? hDetail(b) : ''); }).join(''));
     if (k === 'a5') { // 農民收據橫的、A5 正本直的，紙都是 A5；同一家連在一起
       var up = l.some(function (b) { return b._d.a5; }), fm = l.some(function (b) { return b._d.farm; });
-      return page('A5 ' + [fm && '農民收據', up && '正本'].filter(Boolean).join('・') + sub, '印表機放 <b>A5</b> 的紙，紙張選 <b>A5</b>，<b>單面列印</b>。', '@page{size:A5' + (up ? '' : ' landscape') + ';margin:' + (up ? 9 : 8) + 'mm}@page fm{size:A5 landscape;margin:8mm}.fm{page:fm}@media screen{.fm{width:210mm;padding:8mm}}', '<div class="a5">' + l.map(function (b) {
+      return page('A5 ' + [fm && '農民收據', up && '正本'].filter(Boolean).join('・') + sub, '印表機放 <b>A5</b> 的紙，紙張選 <b>A5</b>，<b>單面列印</b>。', '@page{size:A5' + (up ? '' : ' landscape') + ';margin:' + (up ? 9 : 8) + 'mm}@media print{.who{display:none}}.who{max-width:210mm;margin:6mm auto 0;font-size:11pt}@page fm{size:A5 landscape;margin:8mm}.fm{page:fm}@media screen{.fm{width:210mm;padding:8mm}}', whoList(l) + '<div class="a5">' + l.map(function (b) {
         return (b._d.farm ? hFarmer(farm(), yuan(b.amount), MONTH) : '') + (b._d.a5 ? b._o.map(function (o) { return hOrder(b, o); }).join('') : '');
       }).join('') + '</div>');
     }
     var x = setting()[k], z = [x.w, x.h], e = envs(l);
     if (tooBig(z)) return page(ENVS[k] + '地址貼紙', '這個信封印表機放不進去，改印<b>地址貼紙</b>。紙張選 <b>A4</b>，單面，沿虛線剪下來貼。', '@page{size:A4;margin:10mm}.lbs{display:flex;flex-wrap:wrap}.lbs .env{position:relative;width:95mm;height:55mm;margin:0!important;padding:5mm!important;border:.2mm dashed #888;color:#000;box-shadow:none!important;break-after:auto;break-inside:avoid}.lbs .fr{position:static;font-size:' + 8 * x.pt / 100 + 'pt;margin-bottom:3mm' + (x.from ? '' : ';display:none') + '}.lbs .tn{position:static;font-size:' + 11 * x.pt / 100 + 'pt}.lbs .tn b{font-size:1.27em}', '<div class="lbs">' + e.map(function (b) { return hEnv(b); }).join('') + '</div>');
     return envPage(k, x, ENVS[k] + sub, e.map(function (b) { return hEnv(b, x); }).join(''));
+  }
+  /* 農民收據上沒有客戶名稱（2026-12-28 擁有者要求不印），螢幕上列出第幾張是哪一家，裝信封才對得起來。只給人看，不會印 */
+  function whoList(l) {
+    var t = l.filter(function (b) { return b._d.farm; }).map(function (b, i) { return '第 ' + (i + 1) + ' 張 <b>' + esc(nameOf(b)) + '</b> $' + Math.round(yuan(b.amount)).toLocaleString('en-US'); });
+    return t.length ? '<div class="who"><b>農民收據上沒有印客戶名稱，裝信封請照這個順序（這一段不會印出來）：</b><br>' + t.join('　') + '</div>' : '';
   }
   function envPage(k, x, title, body) {
     return page(title, '印表機選「<b>' + PQ[k] + '</b>」，信封直的放在印表機<b>後面</b>的進紙槽，封口那一頭朝下，要印的那面朝自己。', envCss(x), body);
