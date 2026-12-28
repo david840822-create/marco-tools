@@ -400,7 +400,7 @@
   var PQ = { env: 'L6580 信封' };
   var CSS = '*{box-sizing:border-box}body{margin:0;font:11pt/1.45 "Noto Sans TC","Microsoft JhengHei",sans-serif;color:#000;background:#fff}h1{font-size:17pt;margin:0}table{width:100%;border-collapse:collapse}th,td{padding:1.1mm 1.5mm;text-align:left;border-bottom:.2mm solid #999}thead{display:table-header-group}tr{break-inside:avoid}.r{text-align:right;font-variant-numeric:tabular-nums}.pg{break-after:page;padding:0 .6mm}.pg:last-child{break-after:auto}' +
     '.hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:.5mm solid #000;padding-bottom:2mm;margin-bottom:3mm}.to{display:flex;justify-content:space-between;gap:8mm;margin-bottom:3mm}.to b{font-size:15pt}.to div{text-align:right}.sum{display:flex;gap:10mm;border:.3mm solid #000;padding:2.5mm 4mm;margin-bottom:4mm}.sum small{display:block}.sum b{font-size:15pt}.tt td{font-weight:700;border-top:.4mm solid #000}.ft{margin-top:4mm;font-size:9pt}' +
-    '.dv h1{background:#000;color:#fff;padding:2mm 3mm;margin-bottom:3mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}.dv table{margin-top:3mm;font-size:12pt}.dv .no{font-size:15pt;font-weight:700;width:18mm}.dv5 h1{font-size:15pt;padding:1mm 3mm;margin-bottom:1.5mm}.dv5 table{margin-top:1.5mm;font-size:10.5pt}.dv5 .no{font-size:12pt}.dv5 td,.dv5 th{padding:.6mm 1.5mm;line-height:1.25}.dv .who1{max-width:75mm}.dv5 .who1{white-space:nowrap}.dv5 td:last-child{font-size:9pt}.dv5 td.r{font-size:10pt}' +
+    '.dv h1{background:#000;color:#fff;padding:2mm 3mm;margin-bottom:3mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}.dv table{margin-top:3mm;font-size:12pt}.dv .no{font-size:15pt;font-weight:700;width:18mm}.dv5 h1{font-size:15pt;padding:1mm 3mm;margin-bottom:1.5mm}.dv5 table{margin-top:1.5mm;font-size:10.5pt}.dv5 .no{font-size:12pt}.dv5 td,.dv5 th{padding:.6mm 1.5mm;line-height:1.25}.dv .who1{max-width:60mm}.dv th,.dv .x,.dv .v{white-space:nowrap}.dv .x{color:#777}.dv .v{font-size:1.25em;line-height:1}.dv5 .who1{white-space:nowrap}.dv5 td:not(.no):not(.who1){font-size:9.5pt}' +
     '.bl tbody td{padding:.4mm 1.5mm;font-size:10.5pt}.cols{columns:2;column-gap:7mm;font-size:9pt}.od{break-inside:avoid;margin-bottom:4mm;border:.2mm solid #666;padding:1.5mm}.od th,.od td{padding:.5mm 1mm}.oh{display:flex;gap:3mm;align-items:baseline}.oh b{font-size:11pt}.nm{display:none}.ot{text-align:right;padding-top:1mm}.cm{font-weight:700}' +
     '.a5 .od{border:0;padding:0;margin:0;break-inside:auto;break-after:page;font-size:11pt}.a5 .od:last-child{break-after:auto}.a5 .nm{display:inline;font-weight:700}.a5 .od td,.a5 .od th{padding:1mm}.env{position:relative;overflow:hidden;break-after:page}.env:last-child{break-after:auto}.fr{position:absolute;left:10mm;top:8mm;font-size:9pt}.tn{position:absolute;left:36%;top:40%;right:8mm;font-size:13pt}.tn b{font-size:18pt}' +
     '#bar{position:sticky;top:0;background:#e8f5e9;border-bottom:2px solid #2e7d4f;padding:10px 16px;font-size:12pt;z-index:9}#bar button{font:700 13pt "Microsoft JhengHei";padding:6px 20px;background:#2e7d4f;color:#fff;border:0;border-radius:6px;cursor:pointer}@media print{#bar{display:none}}@media screen{.pg,.a5 .od,.env{margin:8mm auto;padding:12mm;box-shadow:0 0 6px #aaa;max-width:210mm}}';
@@ -531,7 +531,7 @@
   function lock(v) { BUSY = v; $('mk-d-run').disabled = $('mk-d-early').disabled = $('mk-d-m').disabled = v; $('mk-d-ps').disabled = $('mk-d-ps0').disabled = v; [].forEach.call(box.querySelectorAll('#mk-d-sf input,#mk-d-sf select'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('#mk-d-body input'), function (e) { e.disabled = v; }); [].forEach.call(box.querySelectorAll('.go'), function (b) { b.disabled = v; }); }
   function doneMap() { try { var d = JSON.parse(localStorage.getItem(LS_DONE)) || {}; Object.keys(d).forEach(function (i) { d[i] = d[i].map(function (k) { return k === 'big' ? 'env' : k; }); }); return d; } catch (e) { return {}; } }
   // 「客戶資料」勾「收據」的一律印農民收據，沒有一般收據了（2026-12-28 擁有者：我要的收據是農民收據）
-  var COLS = [['bill', '帳單'], ['detail', '明細'], ['farm', '農民收據'], ['a5', 'A5正本'], ['env', '信封'], ['file', '電子檔']];
+  var COLS = [['bill', '帳單'], ['detail', '明細'], ['farm', '農民收據'], ['a5', 'A5正本'], ['env', '信封'], ['file', '電子檔']], LCOLS = COLS.slice(0, 5); // LCOLS：對照單的欄位
 
   async function run(early) {
     early = early === true;
@@ -724,13 +724,18 @@
     var q = seqs()[MONTH] || [], r = '';
     for (var n = (g - 1) * ENV_MAX + 1; n <= Math.min(g * ENV_MAX, q.length); n++) {
       var bs = L.filter(function (b) { return b._n === n; }), here = l.filter(function (b) { return b._n === n; }), live = bs.filter(function (b) { return b.billStatus !== 'CheckOut' || here.indexOf(b) >= 0; });
-      var has = COLS.filter(function (c) { return c[0] !== 'env' && c[0] !== 'file' && live.some(function (b) { return b._w[c[0]]; }); }).map(function (c) { return c[1]; });
-      if (live.some(function (b) { return b._odd && !b._w.farm; })) has.push('收據（另外開）');
+      // 一種紙一欄：有就打勾，沒有就寫「沒有」（2026-12-28 擁有者：帳單一欄直接顯示有什麼、沒有什麼）
+      var tds = LCOLS.map(function (c) {
+        var has = live.filter(function (b) { return b._w[c[0]]; });
+        var t = c[0] === 'farm' && !has.length && live.some(function (b) { return b._odd; }) ? '<b>另外開</b>' : !has.length ? '<span class="x">沒有</span>' : '<b class="v">✓</b>' + (c[0] === 'farm' && k === 'a5' ? ' ' + has.map(function (b) { return '$' + Math.round(yuan(b.amount)).toLocaleString('en-US'); }).join('、') : has.length > 1 && c[0] !== 'env' ? ' ' + has.length + (c[0] === 'bill' || c[0] === 'farm' ? ' 張' : ' 份') : '');
+        return '<td>' + t + '</td>';
+      }).join('');
       var want = live.filter(function (b) { return k === 'a5' ? b._w.farm || b._w.a5 : b._w.bill || b._w.detail; }).length;
-      var t = !bs.length ? '還沒有帳單，信封先抽出來' : !live.length ? '已付款，信封先留著' : (live.length > 1 ? live.length + ' 張帳單：' : '') + has.join('、') + (here.length < want ? '　<b>應有 ' + want + ' 張帳單的，這一疊 ' + here.length + ' 張</b>' : here.length ? '' : '　<b>這一疊沒有這家</b>');
-      r += '<tr><td class="no">' + n + '</td><td class="who1"><b>' + esc(short(bs.length ? nameOf(bs[0]) : q[n - 1].n, k)) + '</b></td>' + (k === 'a5' ? '<td class="r">' + (here.map(function (b) { return b._d.farm ? '$' + Math.round(yuan(b.amount)).toLocaleString('en-US') : ''; }).filter(Boolean).join('、') || '沒有收據') + '</td>' : '') + '<td>' + t + '</td></tr>';
+      if (!live.length) tds = '<td colspan="' + LCOLS.length + '"><b>' + (bs.length ? '已付款，信封先留著' : '還沒有帳單，信封先抽出來') + '</b></td>';
+      else if (live.some(function (b) { return b._w.file; }) && !live.some(function (b) { return b._odd || LCOLS.some(function (c) { return b._w[c[0]]; }); })) tds = '<td colspan="' + LCOLS.length + '">只給電子檔，不用裝信封</td>';
+      r += '<tr><td class="no">' + n + '</td><td class="who1"><b>' + esc(short(bs.length ? nameOf(bs[0]) : q[n - 1].n, k)) + '</b></td>' + tds + '<td>' + (here.length < want ? '<b>這一疊少 ' + (want - here.length) + ' 張帳單的</b>' : '') + '</td></tr>';
     }
-    return '<section class="pg dv' + (k === 'a5' ? ' dv5' : '') + '"><h1>✂ 自己看的對照單，不要寄出去</h1><div>' + esc(MONTH) + '　' + (k === 'a5' ? 'A5' : 'A4') + '　<b>' + range(g) + '</b>　後面的紙照這個順序，跟信封同一批。</div><table><thead><tr><th>第幾份</th><th>客戶</th>' + (k === 'a5' ? '<th class="r">農民收據金額</th>' : '') + '<th>這家全部要裝的</th></tr></thead><tbody>' + r + '</tbody></table></section>';
+    return '<section class="pg dv' + (k === 'a5' ? ' dv5' : '') + '"><h1>✂ 自己看的對照單，不要寄出去</h1><div>' + esc(MONTH) + '　' + (k === 'a5' ? 'A5' : 'A4') + '　<b>' + range(g) + '</b>　後面的紙照這個順序，跟信封同一批。打勾的全部放進同一個信封。</div><table><thead><tr><th>第幾份</th><th>客戶</th>' + LCOLS.map(function (c) { return '<th>' + c[1] + '</th>'; }).join('') + '<th></th></tr></thead><tbody>' + r + '</tbody></table></section>';
   }
   function withLists(k, l, f) { // 只印一家（補印）不用對照單
     var one = l.every(function (b) { return b._n === l[0]._n; }), last = 0;
