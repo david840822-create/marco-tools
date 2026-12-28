@@ -616,7 +616,7 @@
   });
 
   function sum(l) { return r1(l.reduce(function (s, o) { return s + o.amount; }, 0)); }
-  function docsOf(c) { return !c ? '' : [['bill', '帳單'], ['receipt', '收據'], ['detail', '明細'], ['paper', '紙本'], ['file', '電子檔'], ['invoice', '發票（人工開）'], ['a5', 'A5正本']].filter(function (x) { return c[x[0]]; }).map(function (x) { return x[1]; }).join('、'); }
+  function docsOf(c) { return !c ? '' : [['bill', '帳單'], ['receipt', '農民收據'], ['detail', '明細'], ['paper', '紙本'], ['file', '電子檔'], ['invoice', '發票（人工開）'], ['a5', 'A5正本']].filter(function (x) { return c[x[0]]; }).map(function (x) { return x[1]; }).join('、'); }
   function link(o) { return '<a href="/order/detail/' + esc(o.id) + '" target="_blank" style="color:#1565c0">' + esc(o.no) + '</a>'; }
   function CAN(g) { return !g.stop; }
   function easy(g) { return !g.stop && !g.warn.length && g.now.length > 0 && !LASTERR[g.key]; }
