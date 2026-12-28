@@ -192,12 +192,13 @@
   function areaKey(s) { return s.contactAddressCityId && s.contactAddressDistrictId ? s.contactAddressCityId + '-' + s.contactAddressDistrictId : ''; } // 沒有代碼就不要學，會套到別家
   function learnArea(b) {
     var s = b.buyer || {}, d = String(s.contactAddressDetail || '').trim();
-    if (d && areaKey(s)) b._o.forEach(function (o) { var a = String(o.deliverAddress || ''), i = a.indexOf(d), p = i > 0 ? a.slice(0, i).trim() : ''; if (/^\d{0,6}.{1,2}[縣市].{1,3}[區鄉鎮市]$/.test(p)) { var v = AREA[areaKey(s)] = AREA[areaKey(s)] || {}, w = v[p] = v[p] || []; if (w.indexOf(b.buyerId) < 0 && w.length < 5) w.push(b.buyerId); } });
+    if (d && areaKey(s)) b._o.forEach(function (o) { var a = String(o.deliverAddress || ''), i = a.indexOf(d), p = i > 0 ? a.slice(0, i).trim() : ''; if (/^\d{0,6}.{1,2}[縣市].{1,3}[區鄉鎮市]$/.test(p)) { var v = AREA[areaKey(s)] = AREA[areaKey(s)] || {}, w = v[plain(p)] = v[plain(p)] || { t: p, u: [] }; if (w.u.indexOf(b.buyerId) < 0 && w.u.length < 5) w.u.push(b.buyerId); } });
     try { localStorage.setItem(LS_AREA, JSON.stringify(AREA)); } catch (e) {}
   }
+  function plain(t) { return noZip(t).replace(/台/g, '臺').replace(/\s/g, ''); } // 有沒有郵遞區號、台或臺，都算同一個地方
   function areaOf(s) { // 同一個代碼學到兩個不同的縣市（剛好路名一樣）：幾家客人都這樣寫的才算，一樣多就不用，改提醒手寫
-    var v = AREA[areaKey(s)] || {}, l = Object.keys(v).sort(function (a, b) { return v[b].length - v[a].length; });
-    return !l.length || (l[1] && v[l[1]].length === v[l[0]].length) ? '' : l[0];
+    var v = AREA[areaKey(s)] || {}, l = Object.keys(v).sort(function (a, b) { return v[b].u.length - v[a].u.length; });
+    return !l.length || (l[1] && v[l[1]].u.length === v[l[0]].u.length) ? '' : v[l[0]].t;
   }
   function addrOf(b) {
     var s = b.buyer || {}, d = String(s.contactAddressDetail || '').trim();
@@ -232,7 +233,7 @@
     return 'early:' + month + ':' + seqKey(b) + ':' + hash([nameOf(b), b.buyerContactName, memoAddr(b), s.contactAddressDetail, areaKey(s), f.name, f.addr].map(function (x) { return String(x || '').trim(); }).join('|'));
   }
   function hash(t) { for (var i = 0, h = 5381; i < t.length; i++) h = (h * 33 ^ t.charCodeAt(i)) >>> 0; return h.toString(36); }
-  function mailTag(b) { return addrBad(b) ? 'a!' : 'a' + hash(noZip(mailOf(b))); } // 先印的時候信封上實際印的地址；a!＝沒有縣市
+  function mailTag(b) { return addrBad(b) ? 'a!' : 'a' + hash(plain(mailOf(b))); } // 先印的時候信封上實際印的地址；a!＝沒有縣市
   function earlyState(b, month, dn) { // 1＝先印好了；-1＝印過但地址或名稱變了
     var id = earlyId(b, month), pre = id.slice(0, id.lastIndexOf(':') + 1); if ((dn[id] || []).indexOf('env') >= 0) return 1;
     var had = Object.keys(dn).some(function (k) { return k.indexOf(pre) === 0 && dn[k].indexOf('env') >= 0; });
@@ -399,7 +400,7 @@
   var PQ = { env: 'L6580 信封' };
   var CSS = '*{box-sizing:border-box}body{margin:0;font:11pt/1.45 "Noto Sans TC","Microsoft JhengHei",sans-serif;color:#000;background:#fff}h1{font-size:17pt;margin:0}table{width:100%;border-collapse:collapse}th,td{padding:1.1mm 1.5mm;text-align:left;border-bottom:.2mm solid #999}thead{display:table-header-group}tr{break-inside:avoid}.r{text-align:right;font-variant-numeric:tabular-nums}.pg{break-after:page;padding:0 .6mm}.pg:last-child{break-after:auto}' +
     '.hd{display:flex;justify-content:space-between;align-items:flex-end;border-bottom:.5mm solid #000;padding-bottom:2mm;margin-bottom:3mm}.to{display:flex;justify-content:space-between;gap:8mm;margin-bottom:3mm}.to b{font-size:15pt}.to div{text-align:right}.sum{display:flex;gap:10mm;border:.3mm solid #000;padding:2.5mm 4mm;margin-bottom:4mm}.sum small{display:block}.sum b{font-size:15pt}.tt td{font-weight:700;border-top:.4mm solid #000}.ft{margin-top:4mm;font-size:9pt}' +
-    '.dv h1{background:#000;color:#fff;padding:2mm 3mm;margin-bottom:3mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}.dv table{margin-top:3mm;font-size:12pt}.dv .no{font-size:15pt;font-weight:700;width:18mm}.dv5 h1{font-size:15pt;padding:1mm 3mm;margin-bottom:1.5mm}.dv5 table{margin-top:1.5mm;font-size:10.5pt}.dv5 .no{font-size:12pt}.dv5 td,.dv5 th{padding:.6mm 1.5mm;line-height:1.25}.dv .who1{max-width:60mm;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}.dv5 td:last-child{font-size:9pt}.dv5 td.r{font-size:10pt}' +
+    '.dv h1{background:#000;color:#fff;padding:2mm 3mm;margin-bottom:3mm;-webkit-print-color-adjust:exact;print-color-adjust:exact}.dv table{margin-top:3mm;font-size:12pt}.dv .no{font-size:15pt;font-weight:700;width:18mm}.dv5 h1{font-size:15pt;padding:1mm 3mm;margin-bottom:1.5mm}.dv5 table{margin-top:1.5mm;font-size:10.5pt}.dv5 .no{font-size:12pt}.dv5 td,.dv5 th{padding:.6mm 1.5mm;line-height:1.25}.dv .who1{max-width:75mm}.dv5 .who1{white-space:nowrap}.dv5 td:last-child{font-size:9pt}.dv5 td.r{font-size:10pt}' +
     '.bl tbody td{padding:.4mm 1.5mm;font-size:10.5pt}.cols{columns:2;column-gap:7mm;font-size:9pt}.od{break-inside:avoid;margin-bottom:4mm;border:.2mm solid #666;padding:1.5mm}.od th,.od td{padding:.5mm 1mm}.oh{display:flex;gap:3mm;align-items:baseline}.oh b{font-size:11pt}.nm{display:none}.ot{text-align:right;padding-top:1mm}.cm{font-weight:700}' +
     '.a5 .od{border:0;padding:0;margin:0;break-inside:auto;break-after:page;font-size:11pt}.a5 .od:last-child{break-after:auto}.a5 .nm{display:inline;font-weight:700}.a5 .od td,.a5 .od th{padding:1mm}.env{position:relative;overflow:hidden;break-after:page}.env:last-child{break-after:auto}.fr{position:absolute;left:10mm;top:8mm;font-size:9pt}.tn{position:absolute;left:36%;top:40%;right:8mm;font-size:13pt}.tn b{font-size:18pt}' +
     '#bar{position:sticky;top:0;background:#e8f5e9;border-bottom:2px solid #2e7d4f;padding:10px 16px;font-size:12pt;z-index:9}#bar button{font:700 13pt "Microsoft JhengHei";padding:6px 20px;background:#2e7d4f;color:#fff;border:0;border-radius:6px;cursor:pointer}@media print{#bar{display:none}}@media screen{.pg,.a5 .od,.env{margin:8mm auto;padding:12mm;box-shadow:0 0 6px #aaa;max-width:210mm}}';
@@ -603,7 +604,7 @@
     if (b._d.env) { if (memoAddr(b)) t.push('<b style="color:#1b5e20">信封印備註的地址</b>'); else if (/寄/.test(b._c && b._c.memo || '')) t.push('<b style="color:#b71c1c">備註有寫到寄送，信封地址請自己看過</b>'); }
     if (b._early === 1) {
       var tag = (dn[earlyId(b, MONTH)] || []).filter(function (j) { return j[0] === 'a' && j !== 'a4' && j !== 'a5'; })[0];
-      t.push(tag === 'a!' ? '<b style="color:#b71c1c">先印的信封沒有縣市，請手寫補上</b>' : tag && b._l && !addrBad(b) && tag !== mailTag(b) ? '<b style="color:#b71c1c">先印的信封地址跟現在查到的不一樣，請核對，不對就把信封勾起來重印</b>' : '<span style="color:#1b5e20">信封先印好了</span>');
+      t.push(tag === 'a!' ? '<b style="color:#b71c1c">先印的信封沒有縣市，請手寫補上</b>' : tag && !addrBad(b) && tag !== mailTag(b) ? '<b style="color:#b71c1c">先印的信封地址跟現在查到的不一樣，請核對，不對就把信封勾起來重印</b>' : '<span style="color:#1b5e20">信封先印好了</span>');
     }
     if (b._early === -1 && (dn[b.id] || []).indexOf('env') < 0) t.push('<b style="color:#b71c1c">地址或名稱變了，先印的那個信封不要用，重印</b>');
     if (b.billStatus === 'CheckOut' && !EARLY) t.push('已付款');
@@ -642,7 +643,7 @@
         if (ok.length) ready('env', ok, bad); else unready();
         status((miss.length ? '印好 ' + (w.l.length - miss.length) + ' 個，' + miss.length + ' 個要重印。先把卡住、印壞的信封拿掉。' : '這一批 ' + w.l.length + ' 個都記好了。') +
           (miss.length > lost.length ? '\n要重印的已經排進下一批，補印的請放回原本的順序。' : '') + (ok.length || !list.length ? '' : '\n要繼續印，請按下面的 ③。') +
-          (lost.length ? '\n⚠ 這幾家還沒印，也不在現在勾選的裡面：' + lost.join('、') + '。請選' + (w.m ? ' ' + w.m : '原本的月份') + '、按「讀取帳單」，把這幾家的信封勾起來再印。' : ''));
+          (lost.length ? '\n⚠ 這幾家還沒印，也不在現在勾選的裡面：' + lost.join('、') + '。請選' + (w.m ? ' ' + w.m : '原本的月份') + '、按' + (EARLY || !L.length ? '「先印信封」（還沒開帳單）或「讀取帳單」（已經開了）' : '「讀取帳單」') + '，把這幾家的信封勾起來再印。' : ''));
       };
       d.querySelector('[data-all]').onclick = function () { fin([]); };
       d.querySelector('[data-some]').onclick = function () { d.querySelector('[data-l]').style.display = ''; cnt(); };
@@ -662,7 +663,7 @@
           var o = false; try { o = open(p, left > 1 ? '（這批 ' + p.length + ' 個，還有 ' + (left - 1) + ' 批）' : ''); } finally { if (!o && (waiting() || {}).id === id) localStorage.removeItem(LS_WAIT); }
           if (!o) return;
           envRun(ok, bad); status('這一批 ' + p.length + ' 個已打開。到新分頁按「列印」，印完回來這裡回報。' + (bad ? '\n⚠ 有 ' + bad + ' 張帳單的訂單跟帳單對不起來，沒有印，請看表格的紅字。' : ''));
-        } catch (e) { status('打不開列印頁：' + e.message); console.error(e); }
+        } catch (e) { status(e.name === 'QuotaExceededError' ? '這台電腦的瀏覽器空間滿了，沒有印。請跟老闆說。' : '打不開列印頁：' + e.message); console.error(e); }
       };
       var r = d.querySelector('[data-r]'); if (r) r.onchange = function () { if (this.value === '') return; var b = old[+this.value]; this.value = ''; if (open([b], '（重印）')) status('重印 1 個：' + nameOf(b) + '。後面放 1 個信封，到新分頁按「列印」。'); };
     }
@@ -691,7 +692,7 @@
           b.textContent = '✓ ' + name(p); b.style.background = '#2e7d4f';
           status('已打開 ' + t + '（' + p.l.length + u + '）。請到新分頁按「列印」，一定要選單面列印。' + (bad ? '\n⚠ 有 ' + bad + ' 張帳單的訂單跟帳單對不起來，沒有印，請看表格的紅字。' : ''));
           renote();
-        } catch (e) { status('打不開列印頁：' + e.message); console.error(e); }
+        } catch (e) { status(e.name === 'QuotaExceededError' ? '這台電腦的瀏覽器空間滿了，沒有印。請跟老闆說。' : '打不開列印頁：' + e.message); console.error(e); }
       };
     });
     box.insertBefore(d, $('mk-d-bar'));
@@ -718,6 +719,7 @@
     return envPage(k, x, ENVS[k] + sub, e.map(function (b) { return hEnv(b, x); }).join(''));
   }
   /* 對照單：每 10 份前面一張，自己看的。上面有別家的名字，所以字寫很大叫人抽掉；A4 那張不寫金額 */
+  function short(t, k) { return k === 'a5' && t.length > 16 ? t.slice(0, 7) + '…' + t.slice(-8) : t; } // A5 位置小，留頭尾，分院、分店才分得出來
   function listPage(g, k, l) {
     var q = seqs()[MONTH] || [], r = '';
     for (var n = (g - 1) * ENV_MAX + 1; n <= Math.min(g * ENV_MAX, q.length); n++) {
@@ -726,7 +728,7 @@
       if (live.some(function (b) { return b._odd && !b._w.farm; })) has.push('收據（另外開）');
       var want = live.filter(function (b) { return k === 'a5' ? b._w.farm || b._w.a5 : b._w.bill || b._w.detail; }).length;
       var t = !bs.length ? '還沒有帳單，信封先抽出來' : !live.length ? '已付款，信封先留著' : (live.length > 1 ? live.length + ' 張帳單：' : '') + has.join('、') + (here.length < want ? '　<b>應有 ' + want + ' 張帳單的，這一疊 ' + here.length + ' 張</b>' : here.length ? '' : '　<b>這一疊沒有這家</b>');
-      r += '<tr><td class="no">' + n + '</td><td class="who1"><b>' + esc(bs.length ? nameOf(bs[0]) : q[n - 1].n) + '</b></td>' + (k === 'a5' ? '<td class="r">' + (here.map(function (b) { return b._d.farm ? '$' + Math.round(yuan(b.amount)).toLocaleString('en-US') : ''; }).filter(Boolean).join('、') || '沒有收據') + '</td>' : '') + '<td>' + t + '</td></tr>';
+      r += '<tr><td class="no">' + n + '</td><td class="who1"><b>' + esc(short(bs.length ? nameOf(bs[0]) : q[n - 1].n, k)) + '</b></td>' + (k === 'a5' ? '<td class="r">' + (here.map(function (b) { return b._d.farm ? '$' + Math.round(yuan(b.amount)).toLocaleString('en-US') : ''; }).filter(Boolean).join('、') || '沒有收據') + '</td>' : '') + '<td>' + t + '</td></tr>';
     }
     return '<section class="pg dv' + (k === 'a5' ? ' dv5' : '') + '"><h1>✂ 自己看的對照單，不要寄出去</h1><div>' + esc(MONTH) + '　' + (k === 'a5' ? 'A5' : 'A4') + '　<b>' + range(g) + '</b>　後面的紙照這個順序，跟信封同一批。</div><table><thead><tr><th>第幾份</th><th>客戶</th>' + (k === 'a5' ? '<th class="r">農民收據金額</th>' : '') + '<th>這家全部要裝的</th></tr></thead><tbody>' + r + '</tbody></table></section>';
   }
