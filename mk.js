@@ -4,8 +4,8 @@
  *   accept.js 檢查待接單（備註檢查＋常態OK清單＋接單）
  *   price.js  更新批次價格（今天的價格檔 → 匯出檔填價 → 匯入 → 核對）
  *   morning.js 會計早上核對（今天到貨：重量／實價品／運費檢查）
- *   bill.js   會計月結帳單（用到貨日抓未出帳的訂單 → 檢查 → 生成帳單）
- *   bill-docs.js 月結文件（列印帳單、明細、農民收據、A5 正本、信封；明細 Excel）
+ *   bill.js   會計月結 第 1 步：檢查開帳（用到貨日抓未出帳的訂單 → 檢查 → 生成帳單）
+ *   bill-docs.js 會計月結 第 2、3 步：列印（帳單、收據、明細、信封、電子檔）、檢查送出。由 bill.js 上面的步驟切過去，選單只有一個入口
  */
 (function () {
   if (!/super-marco\.com$/.test(location.hostname)) {
@@ -26,8 +26,7 @@
     { icon: '🖨️', name: '產生出貨單', desc: '先自動分配車次，再依車號排序列印出貨明細', file: 'print.js' },
     { icon: '🔄', name: '自動匯入理貨結果', desc: '辦公室電腦開著：理貨裝箱按「全部確認回傳」後，自動匯入馬可（這個分頁要一直開著）', file: 'tally-import.js' },
     { icon: '☀️', name: '會計早上核對', desc: '今天到貨的訂單：重量、實價品、運費一次檢查；沒問題的可勾選改成已送達', file: 'morning.js' },
-    { icon: '🧾', name: '會計月結帳單', desc: '用到貨日抓未出帳的訂單，檢查運費後一次生成帳單（生成後會寄給客戶）', file: 'bill.js' },
-    { icon: '🖨️', name: '月結文件', desc: '帳單生成後用：一次印好帳單、明細、農民收據、A5 正本、信封，並下載給客人的明細 Excel', file: 'bill-docs.js' },
+    { icon: '🧾', name: '會計月結', desc: '檢查開帳、列印帳單和信封、檢查有沒有送到', file: 'bill.js' },
     { icon: '📝', name: '常態 OK 清單', desc: '打開 Google 試算表（主管在這裡審核）', url: SHEET_URL }
   ];
 
@@ -60,6 +59,18 @@
       '<div style="font-size:12px;margin-top:2px">👉 主管點這裡打開試算表審核</div>';
     okNote.onclick = function () { window.open(SHEET_URL, '_blank'); };
   }).catch(function () {});
+
+  /* ---------- 月結帳單到期還沒送到：只看這台電腦「檢查送出」記的，沒用過的電腦不會出現 ---------- */
+  try {
+    var late = JSON.parse(localStorage.getItem('mk-bill-late')) || {}, lateN = 0;
+    Object.keys(late).forEach(function (m) { lateN += late[m].filter(function (t) { return Date.now() >= t; }).length; });
+    if (lateN) {
+      var lt = document.createElement('div'); lt.id = 'mk-menu-late';
+      lt.style.cssText = 'padding:8px 12px;font-size:13px;line-height:1.45;background:#ffebee;color:#b71c1c;border-top:1px solid #ef9a9a;';
+      lt.innerHTML = '🧾 有 <b>' + lateN + ' 家的月結帳單還沒送到</b><div style="font-size:12px;margin-top:2px">👉 到「會計月結」的「3 檢查送出」看是哪幾家</div>';
+      box.insertBefore(lt, box.children[1]);
+    }
+  } catch (e) {}
 
   /* ---------- 每天提醒：今天的出貨批次有沒有更新價格（紀錄由「更新批次價格」寫入，三台電腦共用） ---------- */
   var PRICE_API = 'https://script.google.com/macros/s/AKfycbwkph6A7dMEcndMv1WhczRhX0O0EIbZ3XPCgC4DUuAjybAHYP9zRkVJ9c_BN6jWUexW/exec';
