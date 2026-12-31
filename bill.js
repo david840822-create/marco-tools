@@ -102,7 +102,7 @@
   var TB = 'font:700 15px Microsoft JhengHei;padding:7px 16px;border:0;border-radius:8px 8px 0 0;cursor:pointer;background:';
   box.innerHTML = '<div style="display:flex;align-items:flex-end;gap:6px;background:#2e7d4f;color:#fff;padding:8px 14px 0;border-radius:8px 8px 0 0">' +
     '<b style="font-size:17px;padding:0 8px 7px 0">🧾 會計月結</b><button style="' + TB + '#fff">1 檢查開帳</button><button id="mk-b-t2" style="' + TB + '#a9c9b5">2 列印</button><button id="mk-b-t3" style="' + TB + '#a9c9b5">3 檢查送出</button>' +
-    '<label id="mk-b-dl" style="background:#ffeb3b;color:#000;padding:1px 10px;border-radius:4px;font-weight:700;cursor:pointer;margin:0 0 7px 10px"><input id="mk-b-dry" type="checkbox"' + (DRY ? ' checked' : '') + (LOCK ? ' disabled' : '') + '> 演練（不寄給客戶）</label>' +
+    '<label id="mk-b-dl" style="background:' + (DRY ? '#ffeb3b' : '#ffcdd2') + ';color:#000;padding:1px 10px;border-radius:4px;font-weight:700;cursor:pointer;margin:0 0 7px 10px"><input id="mk-b-dry" type="checkbox"' + (DRY ? ' checked' : '') + (LOCK ? ' disabled' : '') + '> 演練（不寄給客戶）</label>' +
     '<button id="mk-b-stop" style="display:none;font:inherit;font-weight:700;padding:1px 12px;margin-bottom:7px;background:#c62828;color:#fff;border:0;border-radius:4px;cursor:pointer">做完這一家就停</button>' +
     '<span style="flex:1"></span><span style="padding-bottom:7px"><input id="mk-b-m" type="month" title="帳款月份" style="font:inherit;color:#222;background:#fff;border:0;border-radius:4px;padding:1px 4px"> <button id="mk-b-home" style="font:inherit;padding:1px 12px;cursor:pointer">回首頁</button></span>' +
     '<details style="position:relative;padding-bottom:7px"><summary style="cursor:pointer;list-style:none;font-size:18px" title="不常用的">⚙️</summary><div style="position:absolute;right:0;top:30px;width:270px;background:#fff;color:#222;border:1px solid #2e7d4f;border-radius:6px;padding:10px 12px;z-index:5;box-shadow:0 4px 16px rgba(0,0,0,.25)">只查這幾家（用、隔開）<br><input id="mk-b-who" placeholder="例：甲店、乙店" style="font:inherit;width:100%;box-sizing:border-box;margin:4px 0"><button id="mk-b-run" style="font:inherit;padding:3px 14px;cursor:pointer">開始檢查</button></div></details>' +
@@ -633,7 +633,7 @@
     var now = G.filter(function (g) { return g.now.length; }), bad = now.filter(function (g) { return g.warn.length; }), no = now.filter(function (g) { return g.stop; });
     var olds = G.filter(function (g) { return g.old.length; }), few = olds.filter(function (g) { return !g.budget && g.old.length < 5; }), gone = olds.filter(function (g) { return !g.budget && g.c && g.old.length >= 5 && !g.now.length; }), many = olds.filter(function (g) { return few.indexOf(g) < 0 && gone.indexOf(g) < 0; });
     var main = G.filter(function (g) { return g.now.length || few.indexOf(g) >= 0; });
-    var nots = main.filter(function (g) { return g.stop && !HOLD[g.key] && !LASTERR[g.key] && (g.budget || !g.c); }), fine = main.filter(easy), look = main.filter(function (g) { return nots.indexOf(g) < 0 && fine.indexOf(g) < 0; });
+    var nots = main.filter(function (g) { return g.stop && !HOLD[g.key] && !LASTERR[g.key] && g.budget; }), lost = main.filter(function (g) { return g.stop && !HOLD[g.key] && !LASTERR[g.key] && !g.budget && !g.c; }), fine = main.filter(function (g) { return easy(g) && g.tick; }), look = main.filter(function (g) { return nots.indexOf(g) < 0 && lost.indexOf(g) < 0 && fine.indexOf(g) < 0; });
     function n(l, k) { return l.reduce(function (s, g) { return s + g[k].length; }, 0); }
     status(month + ' 帳款：' + now.length + ' 家、' + n(now, 'now') + ' 張未出帳，共 ' + money(now.reduce(function (s, g) { return s + sum(g.now); }, 0)) + '。沒問題 ' + (now.length - bad.length) + ' 家，要先看 ' + (bad.length - no.length) + ' 家' + (no.length ? '，不從這裡開的 ' + no.length + ' 家' : '') + '。' +
       (RAW.only ? '\n只查了：' + RAW.only.join('、') + '。其他家沒有查。' + (MISS.length ? '\n⚠ 找不到 ' + MISS.map(function (x) { return '「' + x + '」'; }).join('') + ' 的未出帳訂單：可能已經出過帳，也可能名稱跟馬可不一樣。請到「一般帳單」看一下。' : '') :
@@ -644,8 +644,8 @@
     var h = '<style>#mk-bill td,#mk-bill th{padding:5px 8px;border-bottom:1px solid #eee;vertical-align:top}#mk-bill td:nth-child(n+3):nth-child(-n+6){white-space:nowrap}#mk-bill table{border-collapse:collapse;width:100%}</style>' +
       '<details style="padding:6px 0 8px"><summary style="cursor:pointer;color:#555">其他動作（重讀、下載清單、全部不勾）</summary><button id="mk-b-all" ' + B + '>勾沒問題的</button><button id="mk-b-none" ' + B + '>全部不勾</button><button id="mk-b-cust" ' + B + '>只重讀客戶資料</button><button id="mk-b-fr" ' + B + '>改過運費群組，重讀</button>' + (RAW.only || COACH ? '' : '<button id="mk-b-upd" ' + B + '>更新到現在</button><button id="mk-b-full" ' + B + '>整個月重讀</button>') + '<button id="mk-b-csv" ' + B + '>下載清單</button><span style="color:#555">第一次先「全部不勾」，只勾 1 家試，沒問題再做其他家。</span></details>' +
       (did.length ? '<div style="background:#e8f5e9;padding:6px 10px;border-radius:6px;margin-bottom:8px">✓ 這次已經出帳 ' + did.length + ' 家，共 ' + money(did.reduce(function (s, x) { return s + x.total; }, 0)) + '（不會再出現在下面）' + (odd.length ? '<div style="color:#b71c1c">請到「一般帳單」看：' + odd.map(function (x) { return esc(x.name + '（' + x.note + '）'); }).join('、') + '</div>' : '，都在「一般帳單」核對過。') + '</div>' : '') +
-      part(look, '') + part(fine, '✓ 沒問題 ' + fine.length + ' 家，共 ' + money(fine.reduce(function (s, g) { return s + sum(g.now); }, 0)) + '，已經勾好') + part(nots, '不從這裡開的 ' + nots.length + ' 家（預算制、當場收現金的，平常不用理）');
-    function part(l, t) { if (!l.length) return t ? '' : '<p style="font-size:17px;color:#1b5e20;margin:8px 0">✓ 沒有要看的，直接按最下面的按鈕。</p>'; var x = '<table>' + th + l.map(row).join('') + '</table>'; return t ? '<details' + (OPEN[t[0]] ? ' open' : '') + ' data-o="' + t[0] + '" style="margin:10px 0"><summary style="cursor:pointer;font-size:16px;font-weight:700;color:' + (t[0] === '✓' ? '#1b5e20' : '#777') + '">' + t + '</summary>' + x + '</details>' : '<h3 style="margin:8px 0 4px;color:#c62828">要先看的 ' + l.length + ' 家</h3>' + x; }
+      part(look, '') + part(fine, '✓ 沒問題 ' + fine.length + ' 家，共 ' + money(fine.reduce(function (s, g) { return s + sum(g.now); }, 0)) + '<span id="mk-b-fn"></span>') + part(lost, '⚠ 客戶資料沒有的 ' + lost.length + ' 家：' + lost.map(function (g) { return esc(g.name) + ' ' + money(sum(g.now)); }).join('、') + '。當場收現金的不用理；要月結的、改過名字的，點開看怎麼做') + part(nots, '預算制 ' + nots.length + ' 家，不從這裡開');
+    function part(l, t) { if (!l.length) return t ? '' : '<p style="font-size:17px;color:#1b5e20;margin:8px 0">✓ 沒有要看的，直接按最下面的按鈕。</p>'; var x = '<table>' + th + l.map(row).join('') + '</table>'; return t ? '<details' + (OPEN[t[0]] ? ' open' : '') + ' data-o="' + t[0] + '" style="margin:10px 0"><summary style="cursor:pointer;font-size:16px;font-weight:700;color:' + (t[0] === '✓' ? '#1b5e20' : t[0] === '⚠' ? '#8a5a00' : '#777') + '">' + t + '</summary>' + x + '</details>' : '<h3 style="margin:8px 0 4px;color:#c62828">要先看的 ' + l.length + ' 家</h3>' + x; }
     function row(g) {
       var i = G.indexOf(g), hot = g.warn.length, err = LASTERR[g.key];
       return '<tr style="' + (g.stop ? 'background:#f1f1f1;color:#777' : hot ? 'background:#fff3f0' : '') + '"><td><input type="checkbox" class="mk-b-ck" data-i="' + i + '"' + (g.tick ? ' checked' : '') + (CAN(g) ? '' : ' disabled') + '></td>' +
@@ -695,7 +695,7 @@
   }
   function reset() {
     ARM = 0; G.forEach(function (g, i) { var p = pickOf(g), a = box.querySelector('.mk-b-n[data-i="' + i + '"]'), b = box.querySelector('.mk-b-sum[data-i="' + i + '"]'); if (a) { a.textContent = p.length; b.textContent = money(sum(p)); } });
-    var p = picked(), b = $('mk-b-go'); b.onclick = go; b.style.background = DRY ? '#8a6d00' : '#2e7d4f'; b.disabled = !p.length || BUSY;
+    var p = picked(), b = $('mk-b-go'), fe = $('mk-b-fn'); if (fe) { var fc = fe.closest('details').querySelectorAll('.mk-b-ck'), fk = [].filter.call(fc, function (c) { return c.checked; }).length; fe.textContent = fk === fc.length ? '，都勾好了' : '，只勾了 ' + fk + ' 家'; fe.style.color = fk === fc.length ? '' : '#c62828'; } b.onclick = go; b.style.background = DRY ? '#8a6d00' : '#2e7d4f'; b.disabled = !p.length || BUSY;
     b.textContent = DRY ? '演練勾選的 ' + p.length + ' 家（不會寄出）' : '正式生成勾選的 ' + p.length + ' 家帳單'; var rest = G.filter(function (g) { return easy(g) && p.indexOf(g) < 0; }).length, er = G.filter(function (g) { return LASTERR[g.key] && p.indexOf(g) < 0; });
     $('mk-b-gm').textContent = [p.length ? '大約 ' + Math.max(1, Math.ceil(p.length * SEC / 60)) + ' 分鐘。' : '', rest ? '沒問題但還沒勾的有 ' + rest + ' 家。' : '', er.length ? '上次沒做成、還沒勾的：' + er.map(function (g) { return g.name; }).join('、') + '。' : ''].join('');
   }
@@ -842,7 +842,8 @@
     if (!ARM) {
       ARM = Date.now(); b.style.background = '#c62828'; b.textContent = DRY ? '開始演練 ' + list.length + ' 家（再按一次）' : '確定生成 ' + list.length + ' 家，共 ' + money(all) + '，寄給客戶（再按一次）';
       var w = list.filter(function (g) { return g.warn.length || g.pick.some(function (o) { return g.now.indexOf(o) < 0 && oldBad(o); }); });
-      $('mk-b-gm').textContent = (DRY ? '走到預覽就停，不會寄出。' : '生成後會馬上寄到客戶信箱，收不回來。') + (w.length ? '\n其中 ' + w.length + ' 家還有問題沒處理：' + w.map(function (g) { return g.name; }).join('、') : '');
+      $('mk-b-gm').textContent = (DRY ? '走到預覽就停，不會寄出。' : '生成後會馬上寄到客戶信箱，收不回來。') + (w.length ? '\n其中 ' + w.length + ' 家還有問題沒處理：' + w.map(function (g) { return g.name; }).join('、') : '') +
+        [['付款期限已經過了、改成今天的：', function (g) { return g.due !== g.due0; }], ['客戶資料有寫備註的：', function (g) { return g.c && g.c.memo; }]].map(function (x) { var l = list.filter(x[1]); return l.length ? '\n' + x[0] + l.map(function (g) { return g.name + (g.c.memo ? '（' + g.c.memo + '）' : ''); }).join('、') : ''; }).join('');
       return;
     }
     if (Date.now() - ARM < 1500) return; // 連點兩下不算確認
@@ -990,7 +991,7 @@
   }
   async function practice() {
     if (BUSY) return;
-    COACH = { step: 1, same: '沒回答' }; OPEN = { '✓': true, '不': true }; DRY = true; $('mk-b-dry').checked = true; $('mk-b-dl').style.background = '#ffeb3b'; coach(1); $('mk-b-body').innerHTML = '';
+    COACH = { step: 1, same: '沒回答' }; OPEN = { '✓': true }; DRY = true; $('mk-b-dry').checked = true; $('mk-b-dl').style.background = '#ffeb3b'; coach(1); $('mk-b-body').innerHTML = '';
     var l = null, me = COACH; busy(true); status('讀客戶資料…');
     try { l = await dueList(); } catch (e) { status('發生錯誤：' + e.message); } finally { busy(false); }
     if (me.quit) { home(); return; }
