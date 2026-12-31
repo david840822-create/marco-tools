@@ -697,7 +697,8 @@
       try {
         var q = indexedDB.open('mk-bill', 1); q.onupgradeneeded = function () { q.result.createObjectStore('kv'); }; q.onerror = q.onblocked = function () { ok(null); };
         q.onsuccess = function () {
-          try { var g = q.result.transaction('kv').objectStore('kv').get('m' + month); g.onsuccess = function () { q.result.close(); var c = g.result, m = {}; if (!c || !c.done || !c.parts) { ok(null); return; } Object.keys(c.parts).forEach(function (k) { c.parts[k].list.forEach(function (o) { if (!m[o.id] || m[o.id].at <= (o.at || c.parts[k].at)) m[o.id] = Object.assign({}, o, { at: o.at || c.parts[k].at }); }); }); ok({ at: c.start || c.done, list: Object.keys(m).map(function (k) { return m[k]; }) }); }; g.onerror = function () { ok(null); }; } catch (e) { ok(null); }
+          try { var g = q.result.transaction('kv').objectStore('kv').get('m' + month); g.onsuccess = function () { q.result.close(); var c = g.result, m = {}; if (!c || !c.done || !c.parts) { ok(null); return; } Object.keys(c.parts).forEach(function (k) { c.parts[k].list.forEach(function (o) { if (!m[o.id] || m[o.id].at <= (o.at || c.parts[k].at)) m[o.id] = Object.assign({}, o, { at: o.at || c.parts[k].at }); }); }); ok({ at: c.start || c.done, list: Object.keys(m).map(function (k) { return m[k]; }).filter(function (o) { return !/cancel/i.test(o.status); }) }); // 已取消的不算漏開
+           }; g.onerror = function () { ok(null); }; } catch (e) { ok(null); }
         };
       } catch (e) { ok(null); }
     });
