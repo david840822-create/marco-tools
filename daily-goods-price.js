@@ -16,6 +16,7 @@
   const tomorrow = new Date(Date.parse(day + 'T00:00:00Z') + 86400000);
   const defaultDelivery = tomorrow.toISOString().slice(0, 10);
   const deliveryUrl = '/setting/delivery';
+  const goodsUrl = '/goods/list';
 
   function requireSameDay() {
     if (taipeiNow().day !== day) throw new Error('日期已變更，請重新開啟馬可小幫手。');
@@ -39,8 +40,10 @@
   const [resetDate, submit, close] = box.querySelectorAll('button');
   const frame = document.createElement('iframe');
   frame.style.cssText = 'position:fixed;left:-12000px;top:0;width:1360px;height:950px;';
-  let key, attempt, busy;
+  let key, attempt, busy, importNote = '';
   close.onclick = () => { if (!busy) box.remove(); };
+  // 測試用：只讀馬可、不匯入（在後台注入這個檔以後呼叫）
+  window.__MK_DGP_TEST = { verifyImported: buffer => verifyImported(buffer), comparePrices, groupPrices, unzipSheets };
   resetDate.onclick = () => { selectedDate.value = defaultDelivery; };
   submit.onclick = () => run(submit.dataset.restart ? 'restart' : 'start');
 
@@ -88,8 +91,202 @@
     return '';
   }
 
+  /* ---------- 讀回核對（2027-01-01）----------
+   * 起因：12/16、12/28、12/30、12/31 價格送出後沒等到馬可的「匯入成功」，當天就整天鎖住。
+   * 現在：沒等到成功訊息（或馬可說失敗）時，把馬可現在的分組價格整批匯出（只讀、不存到電腦），
+   *   跟剛才送出去的價格檔逐項比。全部一樣 → 當成匯入成功，接著備份、開到貨日；有不一樣 → 跟以前一樣停下來。
+   * 實測（2027-01-01）：馬可的分組價存成整數（263.33 → 263）；價格檔是 0 或負數的，馬可是空白。 */
+  async function unzipSheets(buffer) {
+    const view = new DataView(buffer), bytes = new Uint8Array(buffer), files = {};
+    let end = buffer.byteLength - 22;
+    while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+    if (end < 0) throw new Error('不是有效的 Excel');
+    const count = view.getUint16(end + 10, true);
+    let offset = view.getUint32(end + 16, true);
+    for (let index = 0; index < count; index++) {
+      if (view.getUint32(offset, true) !== 0x02014b50) throw new Error('Excel 檔結構不正確');
+      const method = view.getUint16(offset + 10, true), size = view.getUint32(offset + 20, true);
+      const nameLength = view.getUint16(offset + 28, true), extraLength = view.getUint16(offset + 30, true), commentLength = view.getUint16(offset + 32, true);
+      const local = view.getUint32(offset + 42, true);
+      const name = new TextDecoder().decode(bytes.subarray(offset + 46, offset + 46 + nameLength));
+      if (/^xl\/(workbook\.xml|_rels\/workbook\.xml\.rels|sharedStrings\.xml|worksheets\/[^\/]+\.xml)$/.test(name)) {
+        const start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+        let data = bytes.subarray(start, start + size);
+        if (method === 8) {
+          data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+        } else if (method !== 0) throw new Error('Excel 檔用了不支援的壓縮方式');
+        files[name] = new TextDecoder().decode(data);
+      }
+      offset += 46 + nameLength + extraLength + commentLength;
+    }
+    return files;
+  }
+
+  function xmlText(value) {
+    return value.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
+  }
+
+  /* 每個商品ID 的四種分組價：Map(商品ID → {分組價-一般價: '33', …})。照表頭的字找欄位，不看欄位順序 */
+  function groupPrices(files) {
+    const shared = [], prices = new Map();
+    const sharedRe = /<si>([\s\S]*?)<\/si>/g, textRe = /<t[^>]*>([\s\S]*?)<\/t>/g;
+    for (let item; (item = sharedRe.exec(files['xl/sharedStrings.xml'] || ''));) {
+      let text = '';
+      textRe.lastIndex = 0;
+      for (let part; (part = textRe.exec(item[1]));) text += part[1];
+      shared.push(xmlText(text));
+    }
+    const rels = (files['xl/_rels/workbook.xml.rels'] || '').match(/<Relationship\b[^>]*>/g) || [];
+    for (const tag of (files['xl/workbook.xml'] || '').match(/<sheet\b[^>]*>/g) || []) {
+      const relId = (/\br:id="([^"]*)"/.exec(tag) || [])[1];
+      const rel = rels.find(value => value.includes('Id="' + relId + '"'));
+      const target = rel && (/\bTarget="([^"]*)"/.exec(rel) || [])[1];
+      const xml = target && files['xl/' + target.replace(/^\/?xl\//, '')];
+      if (!xml) continue;
+      let head = null;
+      const rowRe = /<row\b[^>]*>([\s\S]*?)<\/row>/g, cellRe = /<c\b([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g;
+      for (let rowMatch; (rowMatch = rowRe.exec(xml));) {
+        const row = {};
+        cellRe.lastIndex = 0;
+        for (let cell; (cell = cellRe.exec(rowMatch[1]));) {
+          const column = (/\br="([A-Z]+)\d+"/.exec(cell[1]) || [])[1];
+          if (!column || (head && !head.columns[column])) continue;
+          const type = (/\bt="([^"]+)"/.exec(cell[1]) || [])[1], body = cell[2] || '';
+          const raw = (/<v>([\s\S]*?)<\/v>/.exec(body) || [])[1];
+          let value = '';
+          if (type === 's') value = raw != null ? shared[+raw] : '';
+          else if (type === 'inlineStr') value = xmlText((/<t[^>]*>([\s\S]*?)<\/t>/.exec(body) || [])[1] || '');
+          else if (raw != null) value = xmlText(raw);
+          row[column] = String(value == null ? '' : value).trim();
+        }
+        if (!head) {
+          head = { columns: {}, tiers: {} };
+          for (const column of Object.keys(row)) {
+            if (row[column] === '商品ID') { head.id = column; head.columns[column] = true; }
+            else if (/^分組價-/.test(row[column])) { head.tiers[row[column]] = column; head.columns[column] = true; }
+          }
+          continue;
+        }
+        const id = head.id && row[head.id];
+        if (!id || prices.has(id)) continue;
+        const price = {};
+        for (const tier of Object.keys(head.tiers)) price[tier] = row[head.tiers[tier]] == null ? '' : row[head.tiers[tier]];
+        prices.set(id, price);
+      }
+    }
+    return prices;
+  }
+
+  function comparePrices(file, marco) {
+    const result = { ids: file.size, same: 0, missing: 0, noColumn: 0, diff: [] };
+    file.forEach((price, id) => {
+      const current = marco.get(id);
+      if (!current) { result.missing++; return; }
+      for (const tier of Object.keys(price)) {
+        if (!(tier in current)) { result.noColumn++; continue; }   // 馬可匯出的檔少了這一種分組價：不能算核對過
+        if (price[tier] === '' || !Number.isFinite(Number(price[tier]))) continue;
+        const want = Number(price[tier]), got = current[tier] === '' ? NaN : Number(current[tier]);
+        const match = want <= 0 ? (Number.isNaN(got) || got === 0) : Math.abs(want - got) <= 0.5001;
+        if (want > 0 && match) result.same++;
+        if (!match) result.diff.push('商品ID ' + id + ' ' + tier.replace('分組價-', '') + '：價格檔 ' + price[tier] + '、馬可 ' + (current[tier] === '' ? '空白' : current[tier]));
+      }
+    });
+    // 馬可讀回來的要夠完整（沒被篩選條件縮小），而且每一項都一樣，才算數
+    result.ok = result.same >= 100 && result.missing <= result.ids * 0.05 && !result.noColumn && !result.diff.length;
+    return result;
+  }
+
+  /* 馬可現在的分組價格：商品列表「匯出 → 分組價格」，檔案攔下來不存到電腦。
+   * 匯出會照商品列表的篩選條件，所以先把使用者存的篩選拿開，讀完一定放回去。 */
+  const goodsFilterKeys = ['macro_goods_filter', 'macro_goods_filter_str', 'macro_goods_search_form'];
+  const goodsFilterBackup = 'mk-daily-goods-filter-backup';
+  function restoreGoodsFilter() {
+    const backup = localStorage.getItem(goodsFilterBackup);
+    if (backup === null) return;
+    try {
+      JSON.parse(backup).forEach((value, index) => {
+        if (value === null) localStorage.removeItem(goodsFilterKeys[index]);
+        else localStorage.setItem(goodsFilterKeys[index], value);
+      });
+    } catch (error) { /* 備份壞了就不還原 */ }
+    localStorage.removeItem(goodsFilterBackup);
+  }
+  restoreGoodsFilter();   // 上次核對到一半分頁被關掉：把那時候拿開的篩選放回去
+
+  async function marcoPrices() {
+    // 先留一份備份再拿開；已經有備份（上一輪還沒放回去）就不蓋掉
+    if (localStorage.getItem(goodsFilterBackup) === null) {
+      localStorage.setItem(goodsFilterBackup, JSON.stringify(goodsFilterKeys.map(name => localStorage.getItem(name))));
+    }
+    const view = document.createElement('iframe');
+    view.style.cssText = frame.style.cssText;
+    try {
+      goodsFilterKeys.forEach(name => localStorage.removeItem(name));
+      view.src = goodsUrl;
+      document.body.appendChild(view);
+      const doc = await waitFor(() => {
+        const current = view.contentDocument;
+        return current && view.contentWindow.location.pathname === goodsUrl && current.querySelector('tbody tr') &&
+          findText(current, 'button', '匯出') && current;
+      }, '馬可商品列表載入逾時');
+      const w = view.contentWindow;
+      let captured = null;
+      const createUrl = w.URL.createObjectURL;
+      w.URL.createObjectURL = function (value) {
+        if (value && value.size && /sheet|excel|octet|zip/i.test(value.type || 'octet')) captured = value;
+        return createUrl.apply(this, arguments);
+      };
+      const anchor = w.HTMLAnchorElement.prototype, anchorClick = anchor.click, anchorDispatch = anchor.dispatchEvent;
+      anchor.click = function () {
+        if (this.download || /^blob:/.test(this.href)) return;
+        return anchorClick.apply(this, arguments);
+      };
+      anchor.dispatchEvent = function (event) {
+        if (event && event.type === 'click' && (this.download || /^blob:/.test(this.href))) return true;
+        return anchorDispatch.apply(this, arguments);
+      };
+      doc.addEventListener('click', event => {
+        const link = event.target && event.target.closest && event.target.closest('a[download], a[href^="blob:"]');
+        if (link) event.preventDefault();
+      }, true);
+      findText(doc, 'button', '匯出').click();
+      const group = await waitFor(() => findText(doc, '[role=dialog] label', '分組價格'), '找不到匯出的「分組價格」選項');
+      group.click();
+      await waitFor(() => group.querySelector('input[type=radio]:checked'), '無法確認已選到匯出的「分組價格」', 3000);
+      const exportButton = findText(doc, '[role=dialog] button', '匯出');
+      if (!exportButton) throw new Error('找不到分組價格匯出按鈕');
+      exportButton.click();
+      const blob = await waitFor(() => captured, '馬可匯出分組價格逾時', 120000);
+      // 要在這個隱藏視窗還在的時候讀完，視窗關掉以後檔案就讀不到了
+      return groupPrices(await unzipSheets(await blob.arrayBuffer()));
+    } finally {
+      view.remove();
+      restoreGoodsFilter();
+    }
+  }
+
+  /* 馬可可能還在處理：最多讀 3 次，中間各等 20 秒 */
+  async function verifyImported(buffer) {
+    const file = groupPrices(await unzipSheets(buffer));
+    let check;
+    for (let round = 0; round < 3; round++) {
+      if (round) await new Promise(resolve => setTimeout(resolve, 20000));
+      check = comparePrices(file, await marcoPrices());
+      if (check.ok) break;
+    }
+    return check;
+  }
+
+  /* 每次匯入的經過留在這台電腦（最近 10 次），出問題時看得到馬可當時回了什麼 */
+  function remember(entry) {
+    try {
+      const log = JSON.parse(localStorage.getItem('mk-daily-goods-log') || '[]');
+      log.push(Object.assign({ at: new Date().toISOString() }, entry));
+      localStorage.setItem('mk-daily-goods-log', JSON.stringify(log.slice(-10)));
+    } catch (error) { /* 記不下來不影響匯入 */ }
+  }
+
   async function importPrice(file) {
-    const goodsUrl = '/goods/list';
     const doc = await page(goodsUrl, () => findText(frame.contentDocument, 'button', '匯入'));
     findText(doc, 'button', '匯入').click();
     const group = await waitFor(() => findText(doc, '[role=dialog] label', '分組價格'), '找不到「分組價格」選項');
@@ -117,11 +314,34 @@
     await request('uploading');
     input.files = transfer.files;
     input.dispatchEvent(new w.Event('change', { bubbles: true }));
+    const sent = Date.now(), noAnswer = '馬可後台沒有回報明確的匯入成功結果';
     const result = await waitFor(() => {
       const message = feedback(doc);
       return message !== before && importResult(message);
-    }, '馬可後台沒有回報明確的匯入成功結果，請先核對分組價格', 90000);
-    if (result !== 'success') throw new Error('馬可後台回報匯入失敗或部分失敗，請先核對分組價格');
+    }, noAnswer, 90000).catch(error => {
+      if (error.message !== noAnswer) throw error;
+      return '';
+    });
+    const seen = feedback(doc).slice(0, 200);
+    if (result !== 'success') {
+      const why = result ? '馬可後台回報匯入失敗或部分失敗' : noAnswer;
+      status.textContent = why + '。正在把馬可現在的價格讀回來，跟價格檔逐項核對（通常 1 分鐘內，馬可慢的時候要好幾分鐘；請不要關掉這個分頁）…';
+      let check = null, checkError = '';
+      try {
+        check = await verifyImported(bytes.buffer);
+      } catch (error) {
+        checkError = error.message;
+      }
+      remember({ waited: Date.now() - sent, result: result || 'none', seen, same: check && check.same, diff: check && check.diff.length, missing: check && check.missing, checkError });
+      if (!check || !check.ok) {
+        throw new Error(why + '，請先核對分組價格。讀回核對：' +
+          (check ? (check.diff.length ? '有 ' + check.diff.length + ' 項跟價格檔不一樣（' + check.diff.slice(0, 3).join('；') + '）' : '馬可讀回來的商品或價格欄不完整，沒辦法確認') : '沒有讀成（' + checkError + '）') +
+          '。馬可當時顯示：「' + (seen || '沒有訊息') + '」');
+      }
+      importNote = '（馬可沒有顯示匯入成功，小幫手把馬可的價格讀回來核對，' + check.same + ' 項都跟價格檔一樣。）';
+    } else {
+      remember({ waited: Date.now() - sent, result: 'success' });
+    }
     await request('imported');
   }
 
@@ -218,6 +438,7 @@
     busy = true;
     for (const control of [selectedDate, resetDate, submit, close]) control.disabled = true;
     attempt = '';
+    importNote = '';
     let step = '讀取每日更新紀錄';
     try {
       status.textContent = step + '…';
@@ -243,7 +464,7 @@
         await openDelivery(deliveryDay, target);
         await request('done');
         attempt = '';
-        status.textContent = '分組價格已匯入、原始 Excel 已備份，' + deliveryDay + ' 到貨日已開放。';
+        status.textContent = '分組價格已匯入、原始 Excel 已備份，' + deliveryDay + ' 到貨日已開放。' + importNote;
       } else {
         await page(deliveryUrl, () => deliveryInput(frame.contentDocument));
         status.textContent = closedDates(deliveryInput(frame.contentDocument)).has(deliveryDay)
