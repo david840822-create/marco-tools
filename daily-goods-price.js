@@ -444,17 +444,44 @@
       status.textContent = step + '…';
       key = localStorage.getItem('mk-price-key') || window.prompt('請輸入馬可小幫手的價格密碼');
       if (!key) throw new Error('請輸入價格密碼後再試');
+      // 先把「確認重新匯入」的記號拿掉再問伺服器：這一次沒問成，下一次就重新核對，不會直接重新匯入
+      const reimport = submit.dataset.reimport;
+      delete submit.dataset.reimport;
       const state = await request(action);
       delete submit.dataset.restart;
       localStorage.setItem('mk-price-key', key);
       attempt = state.attempt;
-      if (state.phase !== 'done') {
-        if (state.phase === 'preparing') {
+      let phase = state.phase;
+      if (phase === 'uploading') {
+        // 上次送出價格後沒有確認結果（伺服器 2027-01-01 起不再擋到隔天，改成發新的 attempt 讓這裡核對）
+        if (reimport) {
+          await request('preparing');
+          phase = 'preparing';
+        } else {
+          step = '核對上次送出的價格';
+          status.textContent = '上次送出價格後沒有確認結果，正在把馬可現在的價格讀回來核對（通常 1 分鐘內，馬可慢的時候要好幾分鐘；請不要關掉這個分頁）…';
+          const draft = await request('draft');
+          const check = await verifyImported(Uint8Array.from(atob(draft.base64), char => char.charCodeAt(0)).buffer);
+          remember({ result: 'recheck', same: check.same, diff: check.diff.length, missing: check.missing });
+          if (!check.ok) {
+            if (!check.diff.length) throw new Error('馬可讀回來的商品或價格欄不完整，沒辦法確認。請到馬可後台核對價格；看不出來請跟老闆說');
+            const error = new Error('馬可現在的價格跟上次送出去的不一樣，有 ' + check.diff.length + ' 項（' + check.diff.slice(0, 3).join('；') +
+              '）。可能是上次沒有匯進去、馬可還在處理，或是之後有人在馬可改過價格。要用現在的價格表重新匯入，請按「確認重新匯入」：會把馬可的分組價整批換成價格表的價格。剛剛才送出的，可以先按「取消」，等幾分鐘重新打開再核對一次。');
+            error.reimport = true;
+            throw error;
+          }
+          await request('imported');
+          importNote = '（這次沒有重送：上次送出的價格，小幫手把馬可的價格讀回來核對，' + check.same + ' 項都跟那一份價格檔一樣。價格表後來又改過的話，請再按一次「確認重新匯入、備份並開放」。）';
+          phase = 'imported';
+        }
+      }
+      if (phase !== 'done') {
+        if (phase === 'preparing') {
           step = '匯入分組價格';
           status.textContent = '正在確認試算表同步，準備 Excel 匯入及備份…';
           await importPrice(await request('export'));
         }
-        if (state.phase !== 'archived') {
+        if (phase !== 'archived') {
           step = '備份實際匯入的 Excel';
           status.textContent = '分組價格已匯入，正在歸檔原始 Excel…';
           await request('archived');
@@ -476,7 +503,10 @@
       close.textContent = '關閉';
     } catch (error) {
       status.textContent = step + '：' + error.message;
-      if (!submit.dataset.restart) submit.textContent = '確認重試';
+      if (error.reimport) {
+        submit.dataset.reimport = 'true';
+        submit.textContent = '確認重新匯入';
+      } else if (!submit.dataset.restart) submit.textContent = '確認重試';
     } finally {
       frame.remove();
       if (attempt) await request('release').catch(() => {});
