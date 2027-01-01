@@ -17,27 +17,39 @@ function dailyGoodsPriceRequest_(request) {
     if (request.action === 'start' || request.action === 'restart') {
       if (state.phase === 'done' && request.action !== 'restart') return { ok: true, phase: 'done' };
       if (state.phase !== 'done' && request.action === 'restart') throw new Error('請先完成前一次更新');
-      if (state.phase === 'uploading') {
-        throw new Error('上次價格匯入結果未確認，請在馬可後台核對後處理');
-      }
       if (state.attempt && Date.now() - state.touched < 300000) {
         throw new Error('另一個視窗可能正在執行，請稍後再試');
+      }
+      // 2027-01-01 擁有者同意：以前停在「開始送了」會擋到隔天。現在照樣發一個新的 attempt，
+      // 讓小幫手把馬可的價格讀回來跟那一份待確認的 Excel 核對（'draft'）；一樣就接著做完（'imported'），
+      // 不一樣由同事按「確認重新匯入」（'preparing'）。那一份 Excel 不在了才擋。
+      if (state.phase === 'uploading' && !state.backupId) {
+        throw new Error('上次價格匯入結果未確認，請在馬可後台核對後處理');
       }
       if (state.phase === 'done') {
         state.phase = 'waiting';
         delete state.backupId;
         delete state.backupName;
       }
-      if (state.phase !== 'imported' && state.phase !== 'archived') state.phase = 'preparing';
+      if (state.phase !== 'uploading' && state.phase !== 'imported' && state.phase !== 'archived') state.phase = 'preparing';
       state.attempt = Utilities.getUuid();
       dailyGoodsSave_(properties, state);
       return { ok: true, phase: state.phase, attempt: state.attempt };
     }
     if (!state.attempt || state.attempt !== request.attempt) throw new Error('本次操作已失效');
+    if (request.action === 'draft') {
+      // 停在「開始送了」時，把上次要送進馬可的那一份 Excel 給小幫手核對。只讀，不改狀態
+      if (state.phase !== 'uploading' || !state.backupId) throw new Error('目前沒有待確認的價格檔');
+      var pending = null;
+      try { pending = DriveApp.getFileById(state.backupId); } catch (err) { pending = null; }
+      if (!pending || pending.isTrashed()) throw new Error('待確認的價格檔已經不在了，請在馬可後台核對後處理');
+      dailyGoodsSave_(properties, state);
+      return { ok: true, phase: state.phase, name: dailyGoodsFileName_(day), base64: Utilities.base64Encode(pending.getBlob().getBytes()) };
+    }
     if (request.action !== 'export') {
       var allowed = {
         preparing: ['uploading'],
-        uploading: ['imported'],
+        uploading: ['imported', 'preparing'],   // 'preparing'：核對不一樣，同事按了「確認重新匯入」
         imported: ['archived'],
         archived: ['done']
       };
@@ -146,6 +158,7 @@ function checkDailyGoodsPriceReminder() {
   var hour = Utilities.formatDate(now, DAILY_GOODS_ZONE, 'HH:mm');
   if (hour < '15:30') return;
   var day = Utilities.formatDate(now, DAILY_GOODS_ZONE, 'yyyy-MM-dd');
+  if (new Date(day + 'T12:00:00+08:00').getDay() === 0) return; // 2026-12-20 擁有者要求：禮拜日不改菜價，15:30、16:00 的提醒不寄
   var properties = PropertiesService.getScriptProperties();
   var settings = dailyGoodsRecipients_(properties);
   var lock = LockService.getScriptLock();
@@ -219,4 +232,12 @@ function finishDailyGoodsPriceCutover() {
       ScriptApp.deleteTrigger(trigger);
     }
   });
+}
+
+
+function doPost(e) {
+  var out;
+  try { out = dailyGoodsPriceRequest_(JSON.parse(e.postData.contents)); }
+  catch (err) { out = { ok: false, error: String((err && err.message) || err) }; }
+  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }

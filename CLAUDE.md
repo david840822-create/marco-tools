@@ -105,7 +105,7 @@
 - 建出貨批次目前維持人工（約 20 張以上建一批，最後一批約 23:30）。
 
 ## 菜價已經改好了（daily-goods-price.js）
-- 狀態在 Apps Script「每日報價自動備份」的指令碼屬性 `DAILY_GOODS_PRICE_STATE`：preparing → uploading（Excel 丟進馬可的前一刻）→ imported → archived → done。停在 uploading 時，當天再按伺服器會回「上次價格匯入結果未確認」，要到隔天才解開（伺服器這一段 2027-01-01 還沒改）。
+- 狀態在 Apps Script「每日報價自動備份」的指令碼屬性 `DAILY_GOODS_PRICE_STATE`：preparing → uploading（Excel 丟進馬可的前一刻）→ imported → archived → done。停在 uploading 時再按：伺服器發新的 attempt 並回 phase uploading，小幫手用 `draft` 拿回上次要送的那份 Excel、讀回核對；一樣送 `imported` 接著做完，不一樣要同事按「確認重新匯入」才送 `preparing` 重新匯出＋匯入（伺服器候選版 2027-01-01，上線與否看 README 或交接簿；舊伺服器照舊回「上次價格匯入結果未確認」）。
 - 讀回核對（2027-01-01，起因：12/16、12/28、12/30、12/31 送出後沒等到「匯入成功」就整天鎖住）：沒等到成功訊息或馬可說失敗時，用商品列表「匯出 → 分組價格」把馬可的價格整批讀回來，跟送出的價格檔逐項比，全部一樣才往下走。匯出會照商品列表的篩選條件，所以先拿開 `macro_goods_filter`、`macro_goods_filter_str`、`macro_goods_search_form`，讀完放回去。
 - 實測：馬可的分組價存成整數（263.33 → 263）；價格檔是 0 或負數的，馬可是空白；整批匯出約 17 秒。匯出的 blob 要在隱藏視窗移除以前讀完，不然會卡住。
 - 每次匯入的經過記在那台電腦的 localStorage `mk-daily-goods-log`（最近 10 次：等了幾毫秒、馬可顯示什麼、讀回核對結果）。
