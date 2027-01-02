@@ -33,13 +33,38 @@
 
   var box = document.createElement('div');
   box.id = 'mk-menu';
-  box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:300px;background:#fff;border:2px solid #2e7d4f;border-radius:10px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;max-height:calc(100vh - 32px);overflow-y:auto;';
+  box.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;width:344px;max-width:calc(100vw - 32px);box-sizing:border-box;background:#fff;border:2px solid #2e7d4f;border-radius:13px;box-shadow:0 8px 30px rgba(0,0,0,.25);font:14px/1.5 "Microsoft JhengHei",sans-serif;color:#222;max-height:calc(100vh - 32px);overflow-y:auto;';
   box.innerHTML = '<div style="display:flex;align-items:center;background:#2e7d4f;color:#fff;padding:8px 12px;"><b style="flex:1;font-size:16px;">馬可小幫手</b>' +
     '<button id="mk-menu-x" style="background:none;border:0;color:#fff;font-size:18px;cursor:pointer;" title="關閉">✕</button></div>' +
-    ITEMS.map(function (it, i) {
-      return '<button data-i="' + i + '" class="mk-menu-it" style="display:block;width:100%;text-align:left;background:#fff;border:0;border-top:1px solid #eee;padding:10px 12px;cursor:pointer;font:inherit;">' +
-        '<div style="font-size:15px;font-weight:700;">' + it.icon + ' ' + it.name + '</div>' +
-        '<div style="color:#666;font-size:12px;">' + it.desc + '</div></button>';
+    '<style>' +
+    '#mk-menu summary{list-style:none;display:flex;align-items:center;gap:10px;padding:0 15px;min-height:55px;cursor:pointer;border-top:1px solid #e1e9e5;font:bold 15px "Microsoft JhengHei",sans-serif;color:#22332e}' +
+    '#mk-menu summary::-webkit-details-marker{display:none}' +
+    '#mk-menu summary span{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;background:var(--mk-tint);color:inherit}' +
+    '#mk-menu summary small{margin-left:auto;font:12px sans-serif;color:#54655f}' +
+    '#mk-menu summary:after{content:"";width:7px;height:7px;border:solid #54655f;border-width:0 2px 2px 0;transform:rotate(-45deg);margin:0 4px}' +
+    '#mk-menu details[open] summary:after{transform:rotate(45deg)}' +
+    '#mk-menu details[open] summary,#mk-menu summary:hover,#mk-menu details button:hover{background:var(--mk-bg)}' +
+    '#mk-menu details button{font:inherit;color:inherit;background:white;border:0;cursor:pointer;min-height:44px;text-align:left}' +
+    '#mk-menu .mk-menu-it{flex:1;padding:0 0 0 28px}' +
+    '#mk-menu .mk-info{width:48px;text-align:center;color:#54655f;font-size:17px}' +
+    '#mk-menu .mk-desc{padding:5px 18px 12px 54px;color:#54655f;font-size:13px}' +
+    '#mk-menu-msg:empty{display:none}' +
+    '</style>' +
+    [
+      { title:'採購作業', icon:'🛒', tint:'#dff4e7', bg:'#eff8f3', items:[0] },
+      { title:'晚班理貨作業', icon:'🌙', tint:'#e3edff', bg:'#eff5fe', items:[1,2,3,4], open:true },
+      { title:'會計作業', icon:'🧮', tint:'#ffecd6', bg:'#fff6ed', items:[5,6,7] },
+      { title:'管理設定', icon:'⚙️', tint:'#e9edf3', bg:'#f3f5f8', items:[8] }
+    ].map(function (group) {
+      return '<details style="--mk-tint:' + group.tint + ';--mk-bg:' + group.bg + '"' + (group.open ? ' open' : '') + '>' +
+        '<summary><span aria-hidden="true">' + group.icon + '</span>' + group.title + '<small>' + group.items.length + ' 項</small></summary>' +
+        group.items.map(function (i) {
+          var it = ITEMS[i];
+          return '<div style="display:flex">' +
+            '<button type="button" class="mk-menu-it" data-i="' + i + '">' + it.icon + '　' + it.name + '</button>' +
+            '<button type="button" class="mk-info" aria-label="' + it.name + '說明" aria-expanded="false" aria-controls="mk-desc-' + i + '">ⓘ</button></div>' +
+            '<div hidden class="mk-desc" id="mk-desc-' + i + '">' + it.desc + '</div>';
+        }).join('') + '</details>';
     }).join('') +
     '<div id="mk-menu-msg" style="padding:6px 12px;color:#b71c1c;font-size:12px;"></div>';
   document.body.appendChild(box);
@@ -135,9 +160,14 @@
       note.textContent = '（讀不到價格更新紀錄）';
     }
   })();
+  [].forEach.call(box.querySelectorAll('.mk-info'), function (button) {
+    button.onclick = function () {
+      var desc = document.getElementById(button.getAttribute('aria-controls'));
+      desc.hidden = !desc.hidden;
+      button.setAttribute('aria-expanded', String(!desc.hidden));
+    };
+  });
   [].forEach.call(box.querySelectorAll('.mk-menu-it'), function (b) {
-    b.onmouseenter = function () { b.style.background = '#f1f8f3'; };
-    b.onmouseleave = function () { b.style.background = '#fff'; };
     b.onclick = function () {
       var it = ITEMS[+b.dataset.i];
       if (it.url) { window.open(it.url, '_blank'); box.remove(); return; }
